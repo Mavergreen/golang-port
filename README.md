@@ -13,6 +13,7 @@ on Linux, a modern Mac or 10.9. Every Mavergreen Go line (`golang-126`, `golang-
 
 then, in the 10.9 guest with the line's pkg installed, `GO_LINE=127 sh tests/on-target/run.sh`.
 
-**Release it:** bump `UPSTREAM_VERSION`, push `main`. If the lines' patches must change too, it's a major bump.
+**Release it:** write `release-notes/v<x.y.z>/kind` (major, minor or patch) and its `changes/`, set `UPSTREAM_VERSION` to
+`<x.y.z>`, push `main`. If the lines' patches must change too, it's a major bump.
 
 **Details:** `PORT.md`.

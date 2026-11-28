@@ -2,9 +2,14 @@
 
 No upstream release notes: golang-port is its own upstream; its notes are its own.
 
-golang-port bakes in no ingredients. Its version is hand-set in `UPSTREAM_VERSION` and released
-when no `v<version>` tag exists, so it declares no release state. That matches the golang lines,
-which adopt declared state together or not at all (spec "Out of scope").
+golang-port bakes in no ingredients. Its version is semver: the newest `v<x.y.z>` tag stepped by the
+release's committed `release-notes/<tag>/kind`, and `UPSTREAM_VERSION` must say that number. It declares
+no release state, which matches the golang lines, which adopt declared state together or not at all
+(spec "Out of scope").
+
+## Versioning
+
+- semver
 
 ## Conformance deviations
 
