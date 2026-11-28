@@ -1,0 +1,1 @@
+Each golang-port release now takes its version from the step its release notes declare, checked on Linux before anything is published.

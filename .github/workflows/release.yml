@@ -18,11 +18,40 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  build:
+  # spec: mavergreen-conventions SKILL.md "Versioning" -- semver: the version is the newest v<x.y.z> tag stepped by the committed
+  #       release-notes/<tag>/kind, derived here once; a push that ships nothing, a pull request or a branch other than main does not publish.
+  version-check:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
     outputs:
-      version: ${{ steps.ver.outputs.version }}
-      publish: ${{ steps.ver.outputs.release }}
+      tag: ${{ steps.tag.outputs.tag }}
+      publishing: ${{ steps.tag.outputs.publishing }}
+      mode: ${{ steps.tag.outputs.mode }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Install mavericks-shipyard
+        uses: Mavergreen/shipyard/.github/actions/install@v1
+      - name: Derive and check the version
+        id: tag
+        run: |
+          set -eu
+          mode="$(sh "$SHIPYARD_SCRIPTS/release-mode.sh")"
+          t="$(sh "$SHIPYARD_SCRIPTS/release-version.sh" --product golang-port --mode "$mode")"
+          p="$(sh "$SHIPYARD_SCRIPTS/check-release-version.sh" --shipping --product golang-port --sha "$GITHUB_SHA" --mode "$mode")"
+          [ "$GITHUB_REF_NAME" = main ] || p=no
+          [ "$GITHUB_EVENT_NAME" = push ] || [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] || p=no
+          sh "$SHIPYARD_SCRIPTS/check-release-version.sh" --product golang-port --version "$t" --sha "$GITHUB_SHA" --mode "$mode" --publishing "$p"
+          echo "tag=$t" >> "$GITHUB_OUTPUT"
+          echo "publishing=$p" >> "$GITHUB_OUTPUT"
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: version-check
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
         with:
@@ -35,24 +64,22 @@ jobs:
         with: { go-version: stable }
       - name: Run the repo's tests
         run: sh "$SHIPYARD_SCRIPTS/run-repo-tests.sh"
-      - name: Decide the version
-        id: ver
+      # spec: build/tarball.sh -- the tarball and the lines' build records name UPSTREAM_VERSION, so it must be the derived tag's number.
+      - name: UPSTREAM_VERSION is the derived version
+        env:
+          TAG: ${{ needs.version-check.outputs.tag }}
         run: |
           set -eu
           v=$(tr -d '[:space:]' < UPSTREAM_VERSION)
-          printf '%s\n' "$v" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "::error::UPSTREAM_VERSION '$v' is not x.y.z"; exit 1; }
-          rel=yes
-          git rev-parse -q --verify "refs/tags/v$v" >/dev/null && rel=no
-          [ "$GITHUB_REF_NAME" = main ] || rel=no
-          [ "$GITHUB_EVENT_NAME" = push ] || [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] || rel=no
-          echo "version $v (publish=$rel)"
-          { echo "version=$v"; echo "release=$rel"; } >> "$GITHUB_OUTPUT"
+          [ "v$v" = "$TAG" ] || { echo "::error::UPSTREAM_VERSION says $v but this release is $TAG: set UPSTREAM_VERSION to ${TAG#v}"; exit 1; }
       - name: Build the tarball
         run: sh build/tarball.sh "$RUNNER_TEMP/dist"
       - name: Generate the release notes
+        env:
+          TAG: ${{ needs.version-check.outputs.tag }}
         run: |
           sh "$SHIPYARD_SCRIPTS/release-notes.sh" \
-            --tag "v${{ steps.ver.outputs.version }}" --version "${{ steps.ver.outputs.version }}" \
+            --tag "$TAG" --version "${TAG#v}" \
             --product golang-port --out "$RUNNER_TEMP/dist/RELEASE_NOTES.md"
       - name: The build must not have written into the source tree
         run: sh "$SHIPYARD_SCRIPTS/assert-tree-clean.sh"
@@ -62,19 +89,21 @@ jobs:
           path: ${{ runner.temp }}/dist/*
 
   publish:
-    needs: build
-    if: needs.build.outputs.publish == 'yes'
+    needs: [version-check, build]
+    if: needs.version-check.outputs.publishing == 'yes'
     permissions:
       contents: write
     uses: Mavergreen/shipyard/.github/workflows/publish-release.yml@v1
     with:
-      version: v${{ needs.build.outputs.version }}
+      version: ${{ needs.version-check.outputs.tag }}
+      product: golang-port
+      release-mode: ${{ needs.version-check.outputs.mode }}
       artifact: golang-port
 
   required:
     name: required (release)
     if: always()
-    needs: [build, publish]
+    needs: [version-check, build, publish]
     runs-on: ubuntu-latest
     steps:
       - uses: Mavergreen/shipyard/.github/actions/required-gate@v1
