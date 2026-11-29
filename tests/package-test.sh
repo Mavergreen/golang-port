@@ -69,10 +69,10 @@ for r in "$n" "$c"; do
 done
 # spec: build/package.sh -- a group-writable staged file: the payload and the archive both drop the bit, and the staging keeps it
 chmod 775 "$n/bin/gofmt"
-ln -s ../sdk109/SDKs "$c/SDKs"
+ln -s ../sdk10-9/SDKs "$c/SDKs"
 : > "$n/._AppleDouble"
 mkdir -p "$WORK/cc"
-printf 'clang22=22.1.8-mavericks.99\nrecaulk=20261122.3\nsdk109=20261012.2\npins=lenient\n' > "$WORK/cc/versions"
+printf 'clang22=22.1.8-mavericks.99\nrecaulk=20261122.3\nsdk10_9=20261012.2\npins=lenient\n' > "$WORK/cc/versions"
 
 # spec: tests/package-test.sh -- check-standalone-archive.sh reads every Mach-O with llvm tools: stubs that read the stub headers above, so
 #       this test needs no clang22. Each prints what llvm-otool would for a thin executable that loads only libSystem.
@@ -115,7 +115,7 @@ grep -qx "$top/bin/go" "$t/na.list" || fail "native archive has no $top/bin/go: 
 grep -qx "$top/etc/openssl/certs/ca-certificates.crt" "$t/na.list" || fail "native archive has no CA bundle"
 grep -qx "$xtop/bin/go" "$t/xa.list" || fail "cross archive has no $xtop/bin/go"
 grep -q 'mavergreen\.plist$' "$t/na.list" "$t/xa.list" && fail "an archive holds the pkg manifest"
-grep -qx "$xtop/SDKs" "$t/xa.list" && fail "the cross archive holds the SDKs link: sdk109 is a require, the wrapper finds the SDK"
+grep -qx "$xtop/SDKs" "$t/xa.list" && fail "the cross archive holds the SDKs link: sdk10-9 is a require, the wrapper finds the SDK"
 grep -q 'excused by standalone-text:src/crypto/x509/root_keychainunion_darwin\*\.go' "$t/native.err" "$t/cross.err" \
   || fail "the line's standalone-text deviation did not excuse crypto/x509's defaults: $(cat "$t/native.err")"
 # spec: build/package.sh -- the archive is staged after build_component_pkg.sh normalises modes, so it agrees with the pkg
@@ -124,7 +124,7 @@ m="$(tar -tvzf "$na" | awk -v p="$top/bin/gofmt" '$NF == p { print $1 }')"
 [ -n "$(find "$n/bin/gofmt" -perm -020)" ] || fail "package.sh changed the staging's modes"
 echo "ok: standalone archives"
 # spec: build/package.sh -- the pkg root keeps its SDKs link (the archive is staged from a filtered copy), and the copy is gone
-[ "$(readlink "$WORK/pkgroot-cross$CROSS_PREFIX/SDKs")" = ../sdk109/SDKs ] || fail "package.sh dropped SDKs from the cross pkg root"
+[ "$(readlink "$WORK/pkgroot-cross$CROSS_PREFIX/SDKs")" = ../sdk10-9/SDKs ] || fail "package.sh dropped SDKs from the cross pkg root"
 [ ! -e "$WORK/standalone-cross" ] || fail "package.sh left its filtered copy at $WORK/standalone-cross"
 for v in native cross; do
   case "$v" in native) w=x86_64 ;; *) w=arm64 ;; esac
@@ -161,14 +161,14 @@ get() { "$sd" plist get "$(mf "$1" "$2")" "$3"; }
 echo "ok: manifests"
 
 # spec: build/package.sh -- Ruling F: the shipped wrappers call clang22, so the native pkg requires clang22 and the cross pkg
-#       clang22-cross; both require sdk109, and neither requires Longboat (maintainer ruling 2026-11-20, check at use)
+#       clang22-cross; both require sdk10-9, and neither requires Longboat (maintainer ruling 2026-11-20, check at use)
 reqs() { sed -n '/<key>requires<\/key>/,/<\/array>/p' "$(mf "$1" "$2")" | sed -n 's/.*<string>\(.*\)<\/string>.*/\1/p' | sed 's/&gt;/>/g'; }
 reqs vn go$GO_LINE > "$t/rn"; reqs vx go$GO_LINE-cross > "$t/rx"
 grep -qx 'clang22' "$t/rn" || fail "native pkg must require clang22, requires: $(tr '\n' ' ' < "$t/rn")"
 grep -qx 'clang22-cross' "$t/rx" || fail "cross pkg must require clang22-cross, requires: $(tr '\n' ' ' < "$t/rx")"
 grep -q 'longboat' "$t/rx" && fail "cross pkg must not require Longboat (check at use), requires: $(tr '\n' ' ' < "$t/rx")"
-grep -qx 'sdk109' "$t/rx" || fail "cross pkg must require sdk109, requires: $(tr '\n' ' ' < "$t/rx")"
-grep -qx 'sdk109' "$t/rn" || fail "native pkg must require sdk109 (its wrapper names it), requires: $(tr '\n' ' ' < "$t/rn")"
+grep -qx 'sdk10-9' "$t/rx" || fail "cross pkg must require sdk10-9, requires: $(tr '\n' ' ' < "$t/rx")"
+grep -qx 'sdk10-9' "$t/rn" || fail "native pkg must require sdk10-9 (its wrapper names it), requires: $(tr '\n' ' ' < "$t/rn")"
 grep -q 'clang22-cross' "$t/rn" && fail "native pkg must not require clang22-cross"
 echo "ok: requires"
 for p in xn xx; do
@@ -186,8 +186,8 @@ grep -q 'hostArchitectures="x86_64"' "$t/xn/Distribution" || fail "native host a
 grep -q 'hostArchitectures="arm64"' "$t/xx/Distribution" || fail "cross host arch is arm64"
 echo "ok: floors"
 
-# spec: build/package.sh -- the cross tree's SDKs is a link into Longboat's sdk109
-[ "$(readlink "$t/vx/usr/local/mavergreen/go$GO_LINE-cross/SDKs")" = ../sdk109/SDKs ] || fail "cross SDKs link"
+# spec: build/package.sh -- the cross tree's SDKs is a link into Longboat's sdk10-9
+[ "$(readlink "$t/vx/usr/local/mavergreen/go$GO_LINE-cross/SDKs")" = ../sdk10-9/SDKs ] || fail "cross SDKs link"
 
 # spec: build/package.sh -- no AppleDouble entries in either payload
 for p in xn xx; do

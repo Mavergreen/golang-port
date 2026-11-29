@@ -1,0 +1,1 @@
+The toolchains now require Longboat's sdk10-9 instead of sdk109: install it with sudo longboat sdk install 10.9, and remove sdk109 only once nothing else links into it.

@@ -78,15 +78,15 @@ mkdir -p "$root"
 cp -pRP "$src/." "$root/"
 find "$root" -name '._*' -exec rm -rf {} + 2>/dev/null || true
 
-# spec: PORT.md, the build chain -- the shipped wrappers call clang22 (clang22-cross for the cross pkg) against sdk109's 10.9 SDK, so the
+# spec: PORT.md, the build chain -- the shipped wrappers call clang22 (clang22-cross for the cross pkg) against sdk10-9's 10.9 SDK, so the
 #       installer requires both. Every darwin/amd64 link is external (GO_EXTLINK_ENABLED), pure-Go programs included, so clang22 and
-#       sdk109 are needed by every user. Longboat is not required: sdk109 is what the wrapper uses, however it was installed (maintainer
+#       sdk10-9 are needed by every user. Longboat is not required: sdk10-9 is what the wrapper uses, however it was installed (maintainer
 #       ruling 2026-11-20, check at use; the wrapper's missing-SDK message names 'sudo longboat sdk install 10.9').
 scr="$out/pkg-scripts-$variant"
 rm -rf "$scr"
 set -- --stage "$root" --product "$product" --name "$name" --group go --line "$line" --version "$PKG_VERSION" \
   --exclude "bin/$wrapper" --requires "$req" --scripts-out "$scr"
-set -- "$@" --requires sdk109
+set -- "$@" --requires sdk10-9
 UPD_APP="${UPD_APP:-$upd_default}"
 if [ -d "$UPD_APP" ]; then
   set -- "$@" --updater-app "$UPD_APP"
@@ -119,7 +119,7 @@ fi
 rm -f "$comp"   # intermediate: only the floored product archive ships
 
 # spec: PORT.md, the build chain -- the standalone archive: the same staged root, the product's tree alone, for a user who unpacks it
-#       anywhere (stage_standalone.sh). The cross tree's SDKs -> ../sdk109/SDKs link stays the pkg's: sdk109 is a declared require and
+#       anywhere (stage_standalone.sh). The cross tree's SDKs -> ../sdk10-9/SDKs link stays the pkg's: sdk10-9 is a declared require and
 #       the wrapper finds the SDK itself, so the archive is staged from a copy of the product tree without that link, leaving the pkg
 #       root as it was. check-standalone-archive.sh judges it against the staged manifest, whose requires the wrappers may name, and
 #       the line's INGREDIENTS.md, whose standalone-text deviations excuse crypto/x509's CA-bundle defaults (PORT.md invariant 7).
@@ -150,6 +150,6 @@ sh "$SHIPYARD_SCRIPTS/build-info.sh" "$out/build-info-$variant.txt" \
   variant="$variant" arch="$arch" prefix="$prefix" \
   go_version="$GO_VERSION" go_line="$GO_LINE" pkg_version="$PKG_VERSION" port_version="$(tr -d '[:space:]' < "$PORT_DIR/UPSTREAM_VERSION")" \
   recaulk_version="$RECAULK_VERSION" ca_sha256="$CA_SHA256" clang22_version="$CLANG22_VERSION" \
-  $(sed -n 's/^\([a-z0-9]*\)=\(.*\)$/built_\1=\2/p' "$WORK/cc/versions")
+  $(sed -n 's/^\([a-z0-9_]*\)=\(.*\)$/built_\1=\2/p' "$WORK/cc/versions")
 echo "$archive"
 echo "$pkg"

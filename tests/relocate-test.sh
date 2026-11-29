@@ -1,7 +1,7 @@
 #!/bin/sh
 # platform: host-agnostic
 # spec: PORT.md, the build chain -- a shipped toolchain works wherever it is copied: each wrapper (build/write-wrappers.sh) finds Recaulk
-#       beside itself, and its clang22 and SDK at the family prefix or at MAVERGREEN_CLANG22 / MAVERGREEN_CLANG22_CROSS / MAVERGREEN_SDK109,
+#       beside itself, and its clang22 and SDK at the family prefix or at MAVERGREEN_CLANG22 / MAVERGREEN_CLANG22_CROSS / MAVERGREEN_SDK10_9,
 #       all through paths that hold a space. Stub compilers print their argv; no built toolchain is needed, and the line is made here.
 here=$(cd "$(dirname "$0")/.." && pwd)
 t=$(mktemp -d "${TMPDIR:-/tmp}/relocate-test.XXXXXX") || exit 1
@@ -26,7 +26,7 @@ export SHIPYARD_SCRIPTS
 # spec: tests/relocate-test.sh -- stub <clang22 dir>: a clang that prints its own path and each argument on a line
 stub() { mkdir -p "$1/bin"; printf '#!/bin/sh\nfor a in "$0" "$@"; do printf "%%s\\n" "$a"; done\n' > "$1/bin/clang"; chmod +x "$1/bin/clang"; }
 P="$t/family prefix"
-stub "$P/clang22"; stub "$P/clang22-cross"; mkdir -p "$P/sdk109/SDKs/MacOSX10.9.sdk"
+stub "$P/clang22"; stub "$P/clang22-cross"; mkdir -p "$P/sdk10-9/SDKs/MacOSX10.9.sdk"
 stub "$t/other clang22"; stub "$t/other cross"; mkdir -p "$t/other sdk/SDKs/MacOSX10.9.sdk"
 
 for k in native cross linux; do
@@ -43,10 +43,10 @@ for k in native cross linux; do
   grep -F "$t/built" "$d/bin/$n" >/dev/null && fail "$k: the wrapper names the directory it was written in"
   w="$d/bin/$n"
 
-  env -u MAVERGREEN_CLANG22 -u MAVERGREEN_CLANG22_CROSS -u MAVERGREEN_SDK109 "$w" x.o -o x > "$t/l" || fail "$k: link failed"
+  env -u MAVERGREEN_CLANG22 -u MAVERGREEN_CLANG22_CROSS -u MAVERGREEN_SDK10_9 "$w" x.o -o x > "$t/l" || fail "$k: link failed"
   [ "$(sed -n 1p "$t/l")" = "$P/$c/bin/clang" ] || fail "$k: ran $(sed -n 1p "$t/l"), want $P/$c/bin/clang"
   arg "$t/l" "$d/lib/librecaulk.a" "$k moved: Recaulk beside the wrapper"
-  arg "$t/l" "$P/sdk109/SDKs/MacOSX10.9.sdk" "$k moved: default SDK"
+  arg "$t/l" "$P/sdk10-9/SDKs/MacOSX10.9.sdk" "$k moved: default SDK"
   arg "$t/l" "--ld-path=$P/$c/bin/ld64.lld" "$k moved: lld"
   "$w" -c x.c > "$t/c" || fail "$k: -c failed"
   grep -q librecaulk "$t/c" && fail "$k: a -c call carries Recaulk"
@@ -62,18 +62,18 @@ for k in native cross linux; do
   arg "$t/l" "$d/lib/librecaulk.a" "$k relative, CDPATH exported"
 
   # spec: build/write-wrappers.sh -- the overrides, each at a path with a space
-  env "$ov=$o" MAVERGREEN_SDK109="$t/other sdk" "$w" x.o -o x > "$t/l" || fail "$k: link with overrides failed"
+  env "$ov=$o" MAVERGREEN_SDK10_9="$t/other sdk" "$w" x.o -o x > "$t/l" || fail "$k: link with overrides failed"
   [ "$(sed -n 1p "$t/l")" = "$o/bin/clang" ] || fail "$k: $ov: ran $(sed -n 1p "$t/l"), want $o/bin/clang"
   arg "$t/l" "--ld-path=$o/bin/ld64.lld" "$k $ov: lld"
-  arg "$t/l" "$t/other sdk/SDKs/MacOSX10.9.sdk" "$k MAVERGREEN_SDK109"
+  arg "$t/l" "$t/other sdk/SDKs/MacOSX10.9.sdk" "$k MAVERGREEN_SDK10_9"
   arg "$t/l" "$d/lib/librecaulk.a" "$k with overrides: Recaulk"
 
   # spec: build/write-wrappers.sh -- an absent override fails naming the path it looked at and the override
   rc=0; env "$ov=$t/nowhere" "$w" -c x.c > "$t/m" 2>&1 || rc=$?
   [ "$rc" = 1 ] && grep -qF "no $t/nowhere/bin/clang" "$t/m" && grep -q "set $ov" "$t/m" || fail "$k: absent $ov: exit $rc: $(cat "$t/m")"
-  rc=0; MAVERGREEN_SDK109="$t/no sdk" "$w" -c x.c > "$t/m" 2>&1 || rc=$?
-  [ "$rc" = 1 ] && grep -qF "no $t/no sdk/SDKs/MacOSX10.9.sdk" "$t/m" && grep -q 'set MAVERGREEN_SDK109' "$t/m" \
-    || fail "$k: absent MAVERGREEN_SDK109: exit $rc: $(cat "$t/m")"
+  rc=0; MAVERGREEN_SDK10_9="$t/no sdk" "$w" -c x.c > "$t/m" 2>&1 || rc=$?
+  [ "$rc" = 1 ] && grep -qF "no $t/no sdk/SDKs/MacOSX10.9.sdk" "$t/m" && grep -q 'set MAVERGREEN_SDK10_9' "$t/m" \
+    || fail "$k: absent MAVERGREEN_SDK10_9: exit $rc: $(cat "$t/m")"
   echo "ok: $k wrapper relocates"
 done
 

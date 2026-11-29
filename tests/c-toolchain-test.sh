@@ -31,17 +31,17 @@ mkplist() {
 PL
 }
 
-# spec: build/c-toolchain.sh -- mkprefix <dir> [clang-dir] builds a fixture family prefix: an argv-echoing clang, an llvm-lipo reporting x86_64, sdk109 and recaulk at the pins
+# spec: build/c-toolchain.sh -- mkprefix <dir> [clang-dir] builds a fixture family prefix: an argv-echoing clang, an llvm-lipo reporting x86_64, sdk10-9 and recaulk at the pins
 mkprefix() {
   p=$1; c=${2:-clang22}
-  mkdir -p "$p/$c/bin" "$p/sdk109/SDKs/MacOSX10.9.sdk" "$p/recaulk/lib"
-  echo '{}' > "$p/sdk109/SDKs/MacOSX10.9.sdk/SDKSettings.json"
+  mkdir -p "$p/$c/bin" "$p/sdk10-9/SDKs/MacOSX10.9.sdk" "$p/recaulk/lib"
+  echo '{}' > "$p/sdk10-9/SDKs/MacOSX10.9.sdk/SDKSettings.json"
   printf '#!/bin/sh\necho "$0 $*"\n' > "$p/$c/bin/clang"
   printf '#!/bin/sh\necho "Non-fat file: $2 is architecture: x86_64"\n' > "$p/$c/bin/llvm-lipo"
   for x in llvm-strip dsymutil llvm-ar; do printf '#!/bin/sh\n' > "$p/$c/bin/$x"; chmod +x "$p/$c/bin/$x"; done
   chmod +x "$p/$c/bin/clang" "$p/$c/bin/llvm-lipo"
   : > "$p/recaulk/lib/librecaulk.a"
-  mkplist "$p/$c" "$want_clang"; mkplist "$p/sdk109" 20261012.2; mkplist "$p/recaulk" "$want_recaulk"
+  mkplist "$p/$c" "$want_clang"; mkplist "$p/sdk10-9" 20261012.2; mkplist "$p/recaulk" "$want_recaulk"
 }
 
 # spec: build/c-toolchain.sh -- run <prefix> [args] runs c-toolchain.sh on line 127; stdout in $t/out, stderr in $t/err, status in $rc; the pin mode is T_CI and T_STRICT, never the caller environment
@@ -62,7 +62,7 @@ cc=$(cat "$t/out")
 [ "$cc" = "$t/work/cc/bin/clang" ] || fail "wrapper path: got $cc"
 [ -x "$cc" ] || fail "wrapper not executable"
 "$cc" -c x.c -o x.o > "$t/c" || fail "wrapper -c"
-has "$t/c" "^$P/clang22/bin/clang -no-canonical-prefixes --no-default-config --target=x86_64-apple-macos10.9 -isysroot $P/sdk109/SDKs/MacOSX10.9.sdk -mmacosx-version-min=10.9 -c x.c -o x.o\$" "-c call"
+has "$t/c" "^$P/clang22/bin/clang -no-canonical-prefixes --no-default-config --target=x86_64-apple-macos10.9 -isysroot $P/sdk10-9/SDKs/MacOSX10.9.sdk -mmacosx-version-min=10.9 -c x.c -o x.o\$" "-c call"
 hasnt "$t/c" recaulk "-c call"
 for f in -E -S; do
   "$cc" $f x.c > "$t/c"; hasnt "$t/c" recaulk "$f call"
@@ -73,7 +73,7 @@ has "$t/l" -fuse-ld=lld "link call"
 has "$t/l" "--ld-path=$P/clang22/bin/ld64.lld" "link call"
 has "$t/l" "$P/recaulk/lib/librecaulk.a" "link call"
 has "$t/l" -Wl,-U,_xpc_date_create_from_current "link call"
-has "$t/l" "-isysroot $P/sdk109/SDKs/MacOSX10.9.sdk" "link call"
+has "$t/l" "-isysroot $P/sdk10-9/SDKs/MacOSX10.9.sdk" "link call"
 # spec: build/c-toolchain.sh -- Go's darwin link asks the wrapper for strip, dsymutil and ar (--print-prog-name); it answers from clang22, so no
 #       host tool (Apple's strip on 10.9, GNU's on Linux) is ever used, and nothing beside the wrapper stands in for one
 for x in strip:llvm-strip dsymutil:dsymutil ar:llvm-ar; do
@@ -82,7 +82,7 @@ for x in strip:llvm-strip dsymutil:dsymutil ar:llvm-ar; do
 done
 [ ! -e "$t/work/cc/bin/strip" ] || fail "a strip beside the wrapper: one mechanism, the wrapper's answer"
 # spec: build/c-toolchain.sh -- $WORK/cc/vars: the paths the wrapper was written with, for the build scripts to source
-[ "$( . "$t/work/cc/vars"; printf '%s|%s|%s' "$cc_prefix" "$sdk" "$recaulk")" = "$P/clang22|$P/sdk109/SDKs/MacOSX10.9.sdk|$P/recaulk/lib/librecaulk.a" ] || fail "vars: $(cat "$t/work/cc/vars")"
+[ "$( . "$t/work/cc/vars"; printf '%s|%s|%s' "$cc_prefix" "$sdk" "$recaulk")" = "$P/clang22|$P/sdk10-9/SDKs/MacOSX10.9.sdk|$P/recaulk/lib/librecaulk.a" ] || fail "vars: $(cat "$t/work/cc/vars")"
 # spec: build/c-toolchain.sh -- a clang22 prefix without dsymutil, llvm-strip or llvm-ar refuses, naming the tool, instead of leaving Go to find the host's
 for tool in dsymutil llvm-strip llvm-ar; do
   Q="$t/mg-no-$tool"; mkprefix "$Q"; rm "$Q/clang22/bin/$tool"
@@ -115,15 +115,15 @@ run "$Q"
 has "$t/err" x86_64 "no x86_64 slice"
 
 # spec: build/c-toolchain.sh -- missing products refuse in every mode
-Q="$t/mg-nosdk"; mkprefix "$Q"; rm -rf "$Q/sdk109/SDKs"
+Q="$t/mg-nosdk"; mkprefix "$Q"; rm -rf "$Q/sdk10-9/SDKs"
 run "$Q"
-[ "$rc" = 1 ] || fail "missing sdk109: exit $rc"
-has "$t/err" sdk109 "missing sdk109"; has "$t/err" "longboat sdk install 10.9" "missing sdk109"
+[ "$rc" = 1 ] || fail "missing sdk10-9: exit $rc"
+has "$t/err" sdk10-9 "missing sdk10-9"; has "$t/err" "longboat sdk install 10.9" "missing sdk10-9"
 # spec: build/c-toolchain.sh -- an SDK without SDKSettings.json (an old Longboat's) changes C objects' bytes, so it refuses
-Q="$t/mg-nosettings"; mkprefix "$Q"; rm -f "$Q/sdk109/SDKs/MacOSX10.9.sdk/SDKSettings.json"
+Q="$t/mg-nosettings"; mkprefix "$Q"; rm -f "$Q/sdk10-9/SDKs/MacOSX10.9.sdk/SDKSettings.json"
 run "$Q"
-[ "$rc" = 1 ] || fail "sdk109 without SDKSettings.json: exit $rc"
-has "$t/err" SDKSettings.json "sdk109 without SDKSettings.json"; has "$t/err" "longboat sdk install 10.9" "sdk109 without SDKSettings.json"
+[ "$rc" = 1 ] || fail "sdk10-9 without SDKSettings.json: exit $rc"
+has "$t/err" SDKSettings.json "sdk10-9 without SDKSettings.json"; has "$t/err" "longboat sdk install 10.9" "sdk10-9 without SDKSettings.json"
 Q="$t/mg-noclang"; mkprefix "$Q"; rm -rf "$Q/clang22"
 run "$Q"
 [ "$rc" = 1 ] || fail "missing clang22: exit $rc"
@@ -166,7 +166,7 @@ run "$D"; [ "$rc" = 0 ] || fail "dev box with drift: exit $rc: $(cat "$t/err")"
 for s in 22.1.7-mavericks.1 "$want_clang" 20200101.9 "$want_recaulk" match; do has "$t/err" "$s" "drift warning"; done
 [ "$(cat "$t/work/cc/versions")" = "clang22=22.1.7-mavericks.1
 recaulk=20200101.9
-sdk109=20261012.2
+sdk10_9=20261012.2
 pins=lenient" ] || fail "versions (lenient): $(cat "$t/work/cc/versions")"
 run "$P"; [ "$rc" = 0 ] || fail "versions run: $rc"
 hasnt "$t/work/cc/versions" sdk113 "versions"; has "$t/work/cc/versions" "^pins=lenient\$" "versions"
