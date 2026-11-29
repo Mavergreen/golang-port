@@ -230,11 +230,11 @@ paths it embeds reproducible without the flag, or `tests/cross-host-bytes.sh` st
 
 ### Fixed C-toolchain paths
 Build rule. Go hashes the C compiler's absolute path into build IDs, so every host reaches the compiler, the SDK and Recaulk
-at the family's installed prefixes: `/usr/local/mavergreen/clang22`, `/usr/local/mavergreen/sdk109/SDKs/MacOSX10.9.sdk`,
+at the family's installed prefixes: `/usr/local/mavergreen/clang22`, `/usr/local/mavergreen/sdk10-9/SDKs/MacOSX10.9.sdk`,
 `/usr/local/mavergreen/recaulk`, and the products' own `/usr/local/mavergreen/go1NN` and `go1NN-cross`. These are build-time paths
 only: what ships does not depend on its own prefix. Each shipped wrapper (`build/write-wrappers.sh`) finds Recaulk in `../lib`
 beside itself, from `$0` by expansion (with `CDPATH` emptied), and its clang22 and 10.9 SDK at the family prefix unless `MAVERGREEN_CLANG22`
-(`MAVERGREEN_CLANG22_CROSS` for the cross wrapper, whose compiler is another product), or `MAVERGREEN_SDK109` (an sdk109
+(`MAVERGREEN_CLANG22_CROSS` for the cross wrapper, whose compiler is another product), or `MAVERGREEN_SDK10_9` (an sdk10-9
 directory, the one holding `SDKs/MacOSX10.9.sdk`), names another; go.env names the wrapper relative to GOROOT (patch 0020).
 `tests/relocate-test.sh` moves the wrappers to a path with a space.
 The lookup is relative to the path the wrapper was called by, never resolved: a symlinked wrapper looks for `../lib` beside the link. On Linux,
@@ -277,7 +277,7 @@ Rules the chain keeps and differences a reader will notice; none is a regression
 - **The builder key leaves out the bootstrap on purpose.** `$WORK/builder.key` covers the Go version, the patches, the overlay, the
   clang22 version and `uname -sm`, not the bootstrap Go: make.bash rebuilds the toolchain in three stages, so its output does
   not depend on the bootstrap. Do not add it back.
-  sdk109 and Recaulk versions are left out too, deliberately: nothing make.bash builds ships as-is (native relinks with `-a`; cross
+  sdk10-9 and Recaulk versions are left out too, deliberately: nothing make.bash builds ships as-is (native relinks with `-a`; cross
   and linux are `CGO_ENABLED=0`), so nobody should add them "for safety".
 - **The builder's `bin/` is overwritten by the product build:** `build-native.sh` on a darwin host, `build-linux-cross.sh` on a
   Linux host, install the product's binaries over it (same Go version, so later builds are unaffected).
@@ -285,7 +285,7 @@ Rules the chain keeps and differences a reader will notice; none is a regression
   `opt/mavergreen/go1NN-cross/` (shipyard's `product-tar.py` refuses anything else), and it carries its own
   `opt/mavergreen/go1NN-cross/mavergreen.plist`, rendered by shipyard's `stage_product.sh` with the cross pkg's identifier,
   product, name, line and version but Linux requires: `clang22>=22.1.8-mavericks.26` (the first with dsymutil, which the Linux
-  wrapper answers from clang22's prefix) and `sdk109`. Listing `go1NN-cross@<version>` under install@v1 `products:` on a Linux
+  wrapper answers from clang22's prefix) and `sdk10-9`. Listing `go1NN-cross@<version>` under install@v1 `products:` on a Linux
   runner installs it at `/usr/local/mavergreen/go1NN-cross` (`tests/linux-cross-test.sh` installs it through `product-tar.py`).
   Its contents are identical whichever host built it, but its `.tar.gz` bytes differ per host (the gzip implementation), so
   compare trees, not archives. Its `go.env` names `CC=bin/mavericks-cross-clang`, which patch 0020 resolves against GOROOT, so it
@@ -294,12 +294,12 @@ Rules the chain keeps and differences a reader will notice; none is a regression
   each pkg: one build, two forms. `build/package.sh` runs shipyard's `stage_standalone.sh` on the pkg root `stage_product.sh`
   filled, so the archive is the product's tree as the pkg installs it, under one top directory `go1NN[-cross]-<version>/`,
   without the manifest, the updater or the install scripts. Its arch is read from the Mach-O headers in `bin/` and `pkg/tool/`,
-  never assumed (native x86_64, cross arm64), and a toolchain of two arches refuses. The cross tree's `SDKs -> ../sdk109/SDKs`
+  never assumed (native x86_64, cross arm64), and a toolchain of two arches refuses. The cross tree's `SDKs -> ../sdk10-9/SDKs`
   link stays the pkg's alone: package.sh stages the cross archive from a copy of the product tree without it, so the pkg root
-  is left as it was. sdk109 is a declared require, and the wrapper finds the SDK itself. `check-standalone-archive.sh --plist`
+  is left as it was. sdk10-9 is a declared require, and the wrapper finds the SDK itself. `check-standalone-archive.sh --plist`
   against the staged manifest must pass, or package.sh fails. That check lets a script name `/usr/local/mavergreen/<require>`,
-  so both pkgs declare everything their wrappers name: clang22 (clang22-cross for cross) and sdk109. Standalone means nothing
-  installs the toolchain itself; clang22 and sdk109 stay dependencies, at the family prefix or at the `MAVERGREEN_*` overrides.
+  so both pkgs declare everything their wrappers name: clang22 (clang22-cross for cross) and sdk10-9. Standalone means nothing
+  installs the toolchain itself; clang22 and sdk10-9 stay dependencies, at the family prefix or at the `MAVERGREEN_*` overrides.
   package.sh prints the archive's path, then the pkg's last. `tests/standalone-smoke.sh ARCHIVE` unpacks it under a directory
   with a space and checks that `go env GOROOT` and `go env CC` name the unpacked copy. It then builds a pure-Go and a cgo hello
   through that copy's wrapper, each x86_64 and minos 10.9; they run on an x86_64 host and are only inspected on an arm64 one.
@@ -316,7 +316,7 @@ Rules the chain keeps and differences a reader will notice; none is a regression
 - **Modes do not depend on how the port arrived.** `apply-overlay.sh` writes every overlay file 0644: a port unpacked from a
   `git archive` as root keeps 0664, and shipyard's build-equivalence (1.0.845 and later) compares modes across hosts
   (`tests/apply-overlay-test.sh`).
-- **Linux installs the C toolchain with install@v1 `products:`**, the same as a Mac: `clang22@<version> sdk109@<tag>
+- **Linux installs the C toolchain with install@v1 `products:`**, the same as a Mac: `clang22@<version> sdk10-9@<tag>
   recaulk@<version>` (pins from the line's `components/*/version`), each at its pkg's prefix with that pkg's `mavergreen.plist`
   (shipyard 1.0.822 and later). The port carries no installer of its own; the refusals in `build/c-toolchain.sh` and the
   Linux wrapper name `install@v1 products:`.

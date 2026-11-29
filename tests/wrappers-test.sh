@@ -15,13 +15,13 @@ hasnt() { grep -q -- "$2" "$1" && fail "$3: did not want '$2' in: $(cat "$1")"; 
 
 fx="$here/tests/fixtures/line-127"
 
-# spec: build/write-wrappers.sh -- MAVERGREEN_PREFIX is test-only: a fixture family prefix with argv-echoing clang22 and clang22-cross and an sdk109
+# spec: build/write-wrappers.sh -- MAVERGREEN_PREFIX is test-only: a fixture family prefix with argv-echoing clang22 and clang22-cross and an sdk10-9
 P="$t/mg"
 for c in clang22 clang22-cross; do
   mkdir -p "$P/$c/bin"
   printf '#!/bin/sh\necho "$0 $*"\n' > "$P/$c/bin/clang"; chmod +x "$P/$c/bin/clang"
 done
-mkdir -p "$P/sdk109/SDKs/MacOSX10.9.sdk"
+mkdir -p "$P/sdk10-9/SDKs/MacOSX10.9.sdk"
 
 # spec: build/write-wrappers.sh -- write <kind> <dir> [prefix] runs write-wrappers.sh on line 127; status in $rc, stderr in $t/err
 write() {
@@ -30,18 +30,18 @@ write() {
 }
 
 # spec: build/write-wrappers.sh -- check <kind> <wrapper name> <clang dir> <recaulk>: a -c/-E/-S call has no Recaulk; a link carries Recaulk,
-#       lld and -Wl,-U; both target x86_64 10.9 against sdk109
+#       lld and -Wl,-U; both target x86_64 10.9 against sdk10-9
 check() {
   k=$1 n=$2 c=$3 r=$4
   w="$t/$k/bin/$n"
   [ -x "$w" ] || fail "$k: no executable $w"
   "$w" -c x.c -o x.o > "$t/c" || fail "$k: -c call failed"
-  has "$t/c" "^$P/$c/bin/clang -no-canonical-prefixes --no-default-config --target=x86_64-apple-macos10.9 -isysroot $P/sdk109/SDKs/MacOSX10.9.sdk -mmacosx-version-min=10.9 -c x.c -o x.o\$" "$k -c call"
+  has "$t/c" "^$P/$c/bin/clang -no-canonical-prefixes --no-default-config --target=x86_64-apple-macos10.9 -isysroot $P/sdk10-9/SDKs/MacOSX10.9.sdk -mmacosx-version-min=10.9 -c x.c -o x.o\$" "$k -c call"
   hasnt "$t/c" librecaulk "$k -c call"; hasnt "$t/c" -Wl,-U "$k -c call"
   for f in -E -S; do "$w" $f x.c > "$t/c"; hasnt "$t/c" librecaulk "$k $f call"; done
   "$w" x.o -o x > "$t/l" || fail "$k: link call failed"
   has "$t/l" "^$P/$c/bin/clang " "$k link"
-  has "$t/l" "-isysroot $P/sdk109/SDKs/MacOSX10.9.sdk" "$k link"
+  has "$t/l" "-isysroot $P/sdk10-9/SDKs/MacOSX10.9.sdk" "$k link"
   has "$t/l" "-fuse-ld=lld --ld-path=$P/$c/bin/ld64.lld" "$k link"
   has "$t/l" " $r " "$k link"
   has "$t/l" "-Wl,-U,_xpc_date_create_from_current" "$k link"
@@ -106,14 +106,14 @@ missing cross mavericks-cross-clang clang22-cross "or set MAVERGREEN_CLANG22_CRO
 missing linux mavericks-cross-clang clang22 "list clang22@22.1.8-mavericks.25 under install@v1 products:"
 missing linux mavericks-cross-clang clang22 "under install@v1 products:" MAVERGREEN_CLANG22="$t/nowhere"
 
-# spec: build/write-wrappers.sh -- a missing sdk109 names Longboat (macOS) or install@v1 products: (Linux)
+# spec: build/write-wrappers.sh -- a missing sdk10-9 names Longboat (macOS) or install@v1 products: (Linux)
 mkdir -p "$P/clang22/bin"; printf '#!/bin/sh\necho "$0 $*"\n' > "$P/clang22/bin/clang"; chmod +x "$P/clang22/bin/clang"
-rm -rf "$P/sdk109"
-missing native mavericks-clang sdk109 "sudo longboat sdk install 10.9"
-missing native mavericks-clang sdk109 "or set MAVERGREEN_SDK109 to an sdk109 directory"
-missing cross mavericks-cross-clang sdk109 "or set MAVERGREEN_SDK109 to an sdk109 directory" MAVERGREEN_CLANG22_CROSS="$P/clang22"
-missing linux mavericks-cross-clang sdk109 "list sdk109@<any release> under install@v1 products:"
-missing linux mavericks-cross-clang sdk109 "or set MAVERGREEN_SDK109 to an sdk109 directory"
+rm -rf "$P/sdk10-9"
+missing native mavericks-clang sdk10-9 "sudo longboat sdk install 10.9"
+missing native mavericks-clang sdk10-9 "or set MAVERGREEN_SDK10_9 to an sdk10-9 directory"
+missing cross mavericks-cross-clang sdk10-9 "or set MAVERGREEN_SDK10_9 to an sdk10-9 directory" MAVERGREEN_CLANG22_CROSS="$P/clang22"
+missing linux mavericks-cross-clang sdk10-9 "list sdk10-9@<any release> under install@v1 products:"
+missing linux mavericks-cross-clang sdk10-9 "or set MAVERGREEN_SDK10_9 to an sdk10-9 directory"
 
 # spec: build/write-wrappers.sh -- usage errors exit 2
 write bogus "$t/bogus"; [ "$rc" = 2 ] || fail "unknown kind: exit $rc"

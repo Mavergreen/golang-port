@@ -7,8 +7,8 @@
 #       (the cross archive's) they are inspected, never run, as modern-smoke does. The line's CI calls it: on-target for the native
 #       archive, modern-smoke for the cross archive.
 #       usage: sh tests/standalone-smoke.sh ARCHIVE          (or STANDALONE_ARCHIVE=<archive>)
-#       Needs what the archive requires: clang22 (clang22-cross for the cross archive) and sdk109, at /usr/local/mavergreen or at
-#       MAVERGREEN_CLANG22 / MAVERGREEN_CLANG22_CROSS / MAVERGREEN_SDK109; Mach-O is read with that clang's llvm-otool, or OTOOL.
+#       Needs what the archive requires: clang22 (clang22-cross for the cross archive) and sdk10-9, at /usr/local/mavergreen or at
+#       MAVERGREEN_CLANG22 / MAVERGREEN_CLANG22_CROSS / MAVERGREEN_SDK10_9; Mach-O is read with that clang's llvm-otool, or OTOOL.
 here=$(cd "$(dirname "$0")/.." && pwd)
 archive="${1:-${STANDALONE_ARCHIVE:-}}"
 [ -n "$archive" ] && [ -f "$archive" ] \

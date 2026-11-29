@@ -66,7 +66,7 @@ sh "$SHIPYARD_SCRIPTS/build-info.sh" "$dest/build-info-linux-cross.txt" \
   variant=linux-cross host=linux-x86_64 root="$root" prefix="$CROSS_PREFIX" \
   go_version="$GO_VERSION" go_line="$GO_LINE" pkg_version="$PKG_VERSION" port_version="$(tr -d '[:space:]' < "$PORT_DIR/UPSTREAM_VERSION")" \
   recaulk_version="$RECAULK_VERSION" ca_sha256="$CA_SHA256" clang22_version="$CLANG22_VERSION" \
-  $(sed -n 's/^\([a-z0-9]*\)=\(.*\)$/built_\1=\2/p' "$WORK/cc/versions")
+  $(sed -n 's/^\([a-z0-9_]*\)=\(.*\)$/built_\1=\2/p' "$WORK/cc/versions")
 cp "$dest/build-info-linux-cross.txt" "$out/build-info-linux-cross.txt"
 
 # spec: PORT.md, the build chain -- the archive carries its own mavergreen.plist, so install@v1 `products:` takes the manifest from it rather than
@@ -76,7 +76,7 @@ cp "$dest/build-info-linux-cross.txt" "$out/build-info-linux-cross.txt"
 gominor="${GO_VERSION%.*}"
 sh "$SHIPYARD_SCRIPTS/stage_product.sh" --stage "$pstage" --product "$root" --name "Go $gominor cross toolchain for Mavericks" \
   --group go --line "$GO_LINE-cross" --version "$PKG_VERSION" --exclude bin/mavericks-cross-clang \
-  --requires "clang22>=$LINUX_CLANG22_FLOOR" --requires sdk109 --scripts-out "$WORK/linux-cross-scripts" >&2
+  --requires "clang22>=$LINUX_CLANG22_FLOOR" --requires sdk10-9 --scripts-out "$WORK/linux-cross-scripts" >&2
 [ -f "$dest/mavergreen.plist" ] || tl_die "stage_product.sh left no $dest/mavergreen.plist"
 rm -rf "$WORK/linux-cross-scripts"
 mv "$dest" "$stage/opt/mavergreen/$root"

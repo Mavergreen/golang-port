@@ -4,7 +4,7 @@
 #       checked; the tests need one, so without it this skips (77), as every test that needs a built product does.
 #       usage: LINUX_CROSS_TARBALL=<archive> [LINUX_CROSS_TARBALL_B=<second build of the same inputs>] sh tests/linux-cross-test.sh
 #       With python3 and shipyard's scripts (SHIPYARD_SCRIPTS), it installs the archive through product-tar.py, install@v1's own
-#       unpacker. Where a Linux x86_64 host has clang22 at $MAVERGREEN_CLANG22 (default /usr/local/mavergreen/clang22) and sdk109, it
+#       unpacker. Where a Linux x86_64 host has clang22 at $MAVERGREEN_CLANG22 (default /usr/local/mavergreen/clang22) and sdk10-9, it
 #       also builds tests/fixtures/hello with the installed tree; elsewhere that part skips and says so.
 here=$(cd "$(dirname "$0")/.." && pwd)
 tb="${LINUX_CROSS_TARBALL:-}"
@@ -36,7 +36,7 @@ done
 echo "ok: layout"
 
 # spec: build/build-linux-cross.sh -- the archive's own mavergreen.plist: the cross pkg's identity at this version, requiring clang22 from the
-#       first release with dsymutil and sdk109 (what the Linux wrapper calls), never the Mac's clang22-cross or Longboat
+#       first release with dsymutil and sdk10-9 (what the Linux wrapper calls), never the Mac's clang22-cross or Longboat
 tar -xzf "$tb" -C "$t" "$p/mavergreen.plist" || fail "cannot extract mavergreen.plist"
 pl="$t/$p/mavergreen.plist"
 pkey() { awk -v k="<key>$1</key>" 'f { sub(/^[[:space:]]*<string>/, ""); sub(/<\/string>.*$/, ""); print; exit } index($0, k) { f = 1 }' "$pl"; }
@@ -46,7 +46,7 @@ pkey() { awk -v k="<key>$1</key>" 'f { sub(/^[[:space:]]*<string>/, ""); sub(/<\
 [ "$(pkey line)" = "$line-cross" ] || fail "plist line is '$(pkey line)', want $line-cross"
 reqs=$(awk '/<key>requires<\/key>/ { f = 1; next } f && /<\/array>/ { exit } f && /<string>/ { sub(/^[[:space:]]*<string>/, ""); sub(/<\/string>.*$/, ""); print }' "$pl" \
   | sed -e 's/&gt;/>/g' -e 's/&lt;/</g' -e 's/&amp;/\&/g' | tr '\n' ' ')
-[ "$reqs" = "clang22>=22.1.8-mavericks.26 sdk109 " ] || fail "plist requires '$reqs', want 'clang22>=22.1.8-mavericks.26 sdk109'"
+[ "$reqs" = "clang22>=22.1.8-mavericks.26 sdk10-9 " ] || fail "plist requires '$reqs', want 'clang22>=22.1.8-mavericks.26 sdk10-9'"
 echo "ok: mavergreen.plist ($root $version, requires $reqs)"
 
 # spec: build/build-linux-cross.sh -- the build record names the port version too (the port's UPSTREAM_VERSION)
@@ -85,8 +85,8 @@ else
 fi
 
 cl="${MAVERGREEN_CLANG22:-/usr/local/mavergreen/clang22}"
-if [ "$(uname -s)" != Linux ] || [ "$(uname -m)" != x86_64 ] || [ ! -x "$cl/bin/clang" ] || [ ! -d /usr/local/mavergreen/sdk109/SDKs ]; then
-  echo "skip: extract-and-build needs a Linux x86_64 host with clang22 ($cl) and sdk109"
+if [ "$(uname -s)" != Linux ] || [ "$(uname -m)" != x86_64 ] || [ ! -x "$cl/bin/clang" ] || [ ! -d /usr/local/mavergreen/sdk10-9/SDKs ]; then
+  echo "skip: extract-and-build needs a Linux x86_64 host with clang22 ($cl) and sdk10-9"
   echo "PASS: linux-cross (layout only)"
   exit 0
 fi

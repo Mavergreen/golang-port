@@ -48,11 +48,11 @@ check_product "$CLANG_DIR" "$CLANG_PREFIX" "$CLANG22_VERSION" \
 CLANG_HAVE="$CP_HAVE"
 
 # spec: PORT.md, the build chain -- the installed SDK's version is not pinned by the line, only its presence.
-SDK109="$MG/sdk109/SDKs/MacOSX10.9.sdk"
-[ -d "$SDK109" ] || refuse "sdk109 is not installed: no $SDK109. Install it: macOS: sudo longboat sdk install 10.9; Linux: list sdk109@<any release> under install@v1 products:"
-# spec: PORT.md, the build chain -- an SDK without SDKSettings.json (sdk109 from Longboat before 20261027) makes clang22 write "sdk n/a" into
+SDK10_9="$MG/sdk10-9/SDKs/MacOSX10.9.sdk"
+[ -d "$SDK10_9" ] || refuse "sdk10-9 is not installed: no $SDK10_9. Install it: macOS: sudo longboat sdk install 10.9; Linux: list sdk10-9@<any release> under install@v1 products:"
+# spec: PORT.md, the build chain -- an SDK without SDKSettings.json (as sdk109 from Longboat before 20261027 was) makes clang22 write "sdk n/a" into
 #       every C object's build-version command, so cgo's bytes and every downstream Go build ID differ from CI's: refuse it, naming the fix.
-[ -f "$SDK109/SDKSettings.json" ] || refuse "sdk109 at $SDK109 has no SDKSettings.json, so its C objects would differ from CI's. Reinstall it: macOS: sudo longboat sdk install 10.9 with a current Longboat; Linux: list sdk109@<latest release> under install@v1 products:"
+[ -f "$SDK10_9/SDKSettings.json" ] || refuse "sdk10-9 at $SDK10_9 has no SDKSettings.json, so its C objects would differ from CI's. Reinstall it: macOS: sudo longboat sdk install 10.9 with a current Longboat; Linux: list sdk10-9@<latest release> under install@v1 products:"
 
 RECAULK_LIB="$MG/recaulk/lib/librecaulk.a"
 check_product recaulk "$MG/recaulk" "$RECAULK_VERSION" \
@@ -78,18 +78,18 @@ mkdir -p "$CC_DIR" || exit 1
 rm -f "$CC_DIR/strip"
 . "$PORT_DIR/build/cc-wrapper.sh"
 cc_wrapper "$CC_DIR/clang" "cc_prefix='$CLANG_PREFIX'
-sdk='$SDK109'
+sdk='$SDK10_9'
 recaulk='$RECAULK_LIB'
 no_clang='$CLANG_DIR is gone from $CLANG_PREFIX; run build/c-toolchain.sh again'
-no_sdk='sdk109 is gone from $SDK109; run build/c-toolchain.sh again'" || exit 1
+no_sdk='sdk10-9 is gone from $SDK10_9; run build/c-toolchain.sh again'" || exit 1
 # spec: PORT.md, the build chain -- the paths the wrapper was written with, for the build scripts to source (build/toolchain-lib.sh)
-printf "cc_prefix='%s'\nsdk='%s'\nrecaulk='%s'\n" "$CLANG_PREFIX" "$SDK109" "$RECAULK_LIB" > "$WORK/cc/vars"
+printf "cc_prefix='%s'\nsdk='%s'\nrecaulk='%s'\n" "$CLANG_PREFIX" "$SDK10_9" "$RECAULK_LIB" > "$WORK/cc/vars"
 # spec: PORT.md, the build chain -- the versions actually used, for build-info (Task 7 copies this file)
 sdkv() { _v="$(plist_version "$1")"; printf %s "${_v:-unknown}"; }
 {
   echo "clang22=$CLANG_HAVE"
   echo "recaulk=$RECAULK_HAVE"
-  echo "sdk109=$(sdkv "$MG/sdk109")"
+  echo "sdk10_9=$(sdkv "$MG/sdk10-9")"
   echo "pins=$PINS"
 } > "$WORK/cc/versions"
 echo "$CC_DIR/clang"
