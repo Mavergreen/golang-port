@@ -11,6 +11,10 @@ no release state, which matches the golang lines, which adopt declared state tog
 
 - semver
 
+## Trust
+
+- trust: keychain-union: overlay/src/crypto/x509/root_keychainunion_darwin_test.go
+
 ## Conformance deviations
 
 - pkg-builder-library: holds the Go lines' pkg builder; its own release publishes only the port tarball
