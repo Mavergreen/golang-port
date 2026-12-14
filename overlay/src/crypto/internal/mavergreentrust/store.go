@@ -297,7 +297,7 @@ func LiftTBS(der []byte) []byte {
 		return nil
 	}
 	oh, on, ok := derHeader(der)
-	if !ok || on < 0 || oh+on > len(der) {
+	if !ok || on < 0 || on > len(der)-oh {
 		return nil
 	}
 	content := der[oh : oh+on]
@@ -305,7 +305,7 @@ func LiftTBS(der []byte) []byte {
 		return nil
 	}
 	ih, in, ok := derHeader(content)
-	if !ok || in < 0 || ih+in > len(content) {
+	if !ok || in < 0 || in > len(content)-ih {
 		return nil
 	}
 	return content[:ih+in]
@@ -314,6 +314,9 @@ func LiftTBS(der []byte) []byte {
 // CheckRaw is for bytes x509 could not parse: ErrDenied if the digests of
 // der, or of its lifted tbs, are denied.
 func (s *Store) CheckRaw(der []byte) error {
+	if s.State != Ready {
+		return nil
+	}
 	if s.Denied(der, LiftTBS(der)) {
 		return &Error{Reason: ErrDenied}
 	}

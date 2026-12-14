@@ -257,6 +257,9 @@ func TestLiftTBS(t *testing.T) {
 		{"outer overruns", []byte{0x30, 0x10, 0x30, 0x00}, nil},
 		{"inner overruns outer", seq([]byte{0x30, 0x05, 0x00}, false), nil},
 		{"indefinite", []byte{0x30, 0x80, 0x30, 0x00, 0x00, 0x00}, nil},
+		{"length near MaxInt32", []byte{0x30, 0x84, 0x7f, 0xff, 0xff, 0xfe, 0x30, 0x00}, nil},
+		{"inner length near MaxInt32", []byte{0x30, 0x0a, 0x30, 0x84, 0x7f, 0xff, 0xff, 0xfe, 0x00, 0x00}, nil},
+		{"length 0xffffffff", []byte{0x30, 0x84, 0xff, 0xff, 0xff, 0xff, 0x30, 0x00}, nil},
 		{"truncated long length", []byte{0x30, 0x82, 0x01}, nil},
 	} {
 		got := LiftTBS(c.der)
@@ -286,6 +289,9 @@ func TestCheckRawAndLeaf(t *testing.T) {
 		t.Errorf("not *Error: %v", err)
 	} else if !strings.HasPrefix(err.Error(), "x509: ") {
 		t.Errorf("message %q", err)
+	}
+	if err := (&Store{State: Broken}).CheckRaw(der); err != nil {
+		t.Errorf("CheckRaw on broken store: %v", err)
 	}
 	if err := s.CheckRaw([]byte("other")); err != nil {
 		t.Errorf("CheckRaw clean: %v", err)
