@@ -423,14 +423,16 @@ Rules the chain keeps and differences a reader will notice; none is a regression
   (patch 0016) from Go 1.27, root_darwin.go's `compiledTrustPlatformRoots()` (Go 1.26's patch 0013), one place per minor,
   never either; verify.go's `compiledTrustBeforeVerify` (0010); handshake_client.go's `mavergreentrust.Current().CheckRaw`
   (0020)), `crypto/x509` and `crypto/tls` building for linux and windows (the overlay's `_other.go` stubs), and, on a
-  non-darwin host, ca-certs' consumer table. `tests/trust-cases.pin` names it (`REPO DIGEST SHA256`, read by
-  `fetch_pinned_source.sh`; it ships in the port's tarball, so the lines read the port's pin); `crypto/internal/mavergreentrust`
+  non-darwin host, ca-certs' consumer table. `tests/trust-cases.pin` names it (`REPO DIGEST SHA256 DIR`: the first three for
+  `fetch_pinned_source.sh`, DIR the table's directory inside the repo, `tests/trust-cases` before ca-certs 3.135.0-mavericks.5 and
+  `trust-cases` from it, read and never guessed, and a DIR with no `consumer/` fails; it ships in the port's tarball, so the lines
+  read the port's pin); `crypto/internal/mavergreentrust`
   runs whole, `crypto/x509` its `CompiledTrust|DenyProbe|Fallback` tests, and `crypto/tls` its `CompiledTrust` tests with
   `-args -trustcases=<table>`. `TestCompiledTrustTable` must pass one subtest per `consumer/*/` row, at least 13 x509 and 9 tls
   `TestCompiledTrust*` must pass, the three `TestDenyProbe*`, `TestFallback` and `TestFallbackPanic` too, and no
   `TestCompiledTrust*` may skip but `TestCompiledTrustFallbackDoesNotDisplaceStore`, for its darwin-only reason
   (`tests/trust-static-test.sh` proves each check). The pin is ca-certs' `7fc904e1…` until the 3.135.0-mavericks.5 tag
-  releases, then that tag's commit. Everything that needs darwin is check 2 of `tests/on-target/run.sh` in the 10.9 guest,
+  releases, then that tag's commit with DIR `trust-cases`. Everything that needs darwin is check 2 of `tests/on-target/run.sh` in the 10.9 guest,
   against the installed ca-certs' table (missing, it fails): the same three packages, at least 14 x509 `TestCompiledTrust*`
   passes, the three `TestDenyProbe*` and three `TestLegacySecTrust*`, `TestFallback`, `TestFallbackPanic`,
   `TestSSLCertEnvOverride` (Go 1.27 and later), patch 0018's skips with their reasons (four from 1.27; on 1.26 the two that

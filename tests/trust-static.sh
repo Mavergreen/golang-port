@@ -71,21 +71,27 @@ done
 # spec: PORT.md, the build chain -- the compiled-trust store, veto and table run on any host, so a non-darwin host runs them against ca-certs'
 #       pinned consumer table. On a darwin host tests/on-target/run.sh is the gate, against the installed ca-certs' table.
 if [ "$("$go" env GOHOSTOS)" != darwin ]; then
-  pin="$here/trust-cases.pin"
-  read -r pin_repo pin_digest pin_sha < "$pin" || bad "cannot read $pin"
+  # spec: PORT.md, the build chain -- tests/trust-cases.pin is REPO DIGEST SHA256 DIR: DIR is the table's directory inside the repo
+  #       (tests/trust-cases before ca-certs 3.135.0-mavericks.5, trust-cases/ from it), read, never guessed or searched for.
+  #       TRUST_CASES_PIN names another pin file (tests/trust-static-test.sh).
+  pin="${TRUST_CASES_PIN:-$here/trust-cases.pin}"
+  pin_repo="" pin_digest="" pin_sha="" pin_dir=""
+  read -r pin_repo pin_digest pin_sha pin_dir < "$pin" || bad "cannot read $pin"
   if [ -z "${SHIPYARD_SCRIPTS:-}" ]; then
     # shellcheck disable=SC1091
     . "$here/../build/msc.sh" >/dev/null 2>&1 || true
   fi
   table=""
-  if [ ! -f "${SHIPYARD_SCRIPTS:-/nonexistent}/fetch_pinned_source.sh" ]; then
+  if [ -z "$pin_dir" ]; then
+    bad "$pin names no table directory (its fourth field): REPO DIGEST SHA256 DIR"
+  elif [ ! -f "${SHIPYARD_SCRIPTS:-/nonexistent}/fetch_pinned_source.sh" ]; then
     bad "no fetch_pinned_source.sh in shipyard's scripts (${SHIPYARD_SCRIPTS:-unset}): install shipyard, or set SHIPYARD_SCRIPTS"
   elif ! sh "$SHIPYARD_SCRIPTS/fetch_pinned_source.sh" "$pin_repo" "$pin_digest" "$pin_sha" "$tmp/cases"; then
     bad "could not fetch ca-certs' trust-cases table at tests/trust-cases.pin ($pin_repo $pin_digest)"
   else
     # fetch_pinned_source.sh renames the tarball's top directory (<name>-<digest>) to DEST itself
-    table="$tmp/cases/tests/trust-cases"
-    [ -d "$table/consumer" ] || { bad "the fetched ca-certs tree has no consumer table at $table"; table=""; }
+    table="$tmp/cases/$pin_dir"
+    [ -d "$table/consumer" ] || { bad "the fetched ca-certs tree has no consumer/ in $pin_dir (the directory tests/trust-cases.pin names)"; table=""; }
   fi
   if [ -n "$table" ]; then
     nrows="$(find "$table/consumer" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ')"
