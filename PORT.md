@@ -56,8 +56,10 @@ change only through a trust-policy brainstorm, never inside a port.
 6. **crypto/tls checks what x509 cannot see.** A server certificate x509 cannot parse is checked on its raw bytes: a ready
    store that denies it fails the handshake denied. A pinned connection (`InsecureSkipVerify` with `VerifyPeerCertificate`
    or `VerifyConnection`) gets the leaf veto and the broken-store failure before its callback runs. Plain
-   `InsecureSkipVerify` with neither callback is upstream: no veto, no broken-store failure. x509 callers holding unparseable bytes get Go's parse error; the deny reason is reported on crypto/tls's path. The server side
-   (a server verifying client certificates) gets the x509 veto through `Verify`, but not the raw-bytes reason.
+   `InsecureSkipVerify` with neither callback is upstream: no veto, no broken-store failure, except that an unparseable
+   certificate the store denies fails denied (upstream fails it on the parse error anyway). x509 callers holding unparseable bytes get Go's parse error; the deny reason is reported on crypto/tls's path. The server side
+   (a server verifying client certificates, including pinned ones: `RequireAnyClientCert` with `VerifyPeerCertificate`) gets the x509
+   veto through `Verify`, but neither the raw-bytes reason nor the pinned-leaf veto (out of scope).
    *Why:* the contract's rows send unparseable and pinned leaves, and only crypto/tls holds their bytes. *Reconsider:* when
    upstream reshapes `verifyServerCertificate`.
 7. **Go has no DANE.** The README's DANE-EE check is not applicable; the pinned-key check is
@@ -82,12 +84,12 @@ bump** of this port (`tests/port-md-test.sh` holds every name here to the overla
 | 0016-root-loadsystemroots-compiledtrust-hook.patch (Go 1.27 and later: `root.go`, `loadSystemRoots`) | `compiledTrustPlatformRoots` (darwin: `root_compiledtrust_darwin.go`; elsewhere: `root_compiledtrust_other.go`) |
 | 0017-root-fallback-compiledtrust-hook.patch (`root.go`, `initSystemRoots` and `SetFallbackRoots`) | `compiledTrustOwnsSystemRoots` |
 | 0018-root-test-darwin-keychainunion.patch (tests: crypto/x509's `root_test.go`, `verify_test.go`, `hybrid_pool_test.go`; crypto/tls's `bogo_shim_test.go`) | `compiledTrustOwnsSystemRoots` (Go 1.27's `TestSSLCertEnvOverride`), `mavergreentrust.SetForTest` (`TestFallback`, the BoGo shim) |
-| 0020-tls-compiledtrust.patch (`crypto/tls/handshake_client.go`, `verifyServerCertificate`) | `mavergreentrust.Current`, `mavergreentrust.Store.CheckRaw`, `mavergreentrust.Store.CheckLeaf`, `mavergreentrust.Error` |
+| 0020-tls-compiledtrust.patch (`crypto/tls/handshake_client.go`, `verifyServerCertificate`) | `mavergreentrust.Current`, `mavergreentrust.Store.CheckRaw`, `mavergreentrust.Store.CheckLeaf` |
 | 0021-deps-test-mavergreentrust.patch (`go/build/deps_test.go`) | — (places `crypto/internal/mavergreentrust` in the dependency graph) |
 
 | Overlay file (new file) | Uses from hooks |
 |---|---|
-| `root_legacysectrust_darwin.go` | 0005/0006's `internal/macos` wrappers (`SecTrustEvaluate`, `SecTrustGetCssmResultCode`) |
+| `root_legacysectrust_darwin.go` | 0005/0006's `internal/macos` wrappers (`SecTrustGetCssmResultCode`, `SecTrustResultType`) |
 | `crypto/tls/*_test.go` | 0020's checks (the tests drive `verifyServerCertificate` through them) |
 | `crypto/internal/mavergreentrust` | 0021's place in `deps_test.go` (`TestDependencies` fails without it) |
 
