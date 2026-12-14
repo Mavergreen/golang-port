@@ -18,13 +18,14 @@ mkdir -p "$t/shipyard"
 SHIPYARD_SCRIPTS="$t/shipyard"; export SHIPYARD_SCRIPTS
 read -r pin_repo pin_digest pin_sha < "$here/tests/trust-cases.pin" || fail "tests/trust-cases.pin is unreadable"
 
-# spec: tests/trust-static-test.sh -- the stub fetcher records its arguments and lays down GitHub's tarball shape: DEST/<name>-<digest>/tests/trust-cases
+# spec: tests/trust-static-test.sh -- the stub fetcher records its arguments and lays down what the real one does: DEST is the tarball's
+#       top directory (<name>-<digest>, renamed to DEST), so the table is DEST/tests/trust-cases
 #       with $STUB_ROWS consumer rows (default 3); STUB_FETCH_RC fails it
 cat > "$t/shipyard/fetch_pinned_source.sh" <<'EOF'
 #!/bin/sh
 echo "$*" > "$STUB/fetch-args"
 [ "${STUB_FETCH_RC:-0}" = 0 ] || { echo "fetch_pinned_source: could not fetch" >&2; exit "$STUB_FETCH_RC"; }
-d="$4/${1##*/}-$2/tests/trust-cases"
+d="$4/tests/trust-cases"
 i=1; while [ $i -le "${STUB_ROWS:-3}" ]; do mkdir -p "$d/consumer/00$i-row"; : > "$d/consumer/00$i-row/case"; i=$((i + 1)); done
 EOF
 
@@ -104,7 +105,7 @@ pass 127 go1.27.4 127
 set -- $(cat "$STUB/fetch-args")
 [ "$1 $2 $3" = "$pin_repo $pin_digest $pin_sha" ] && [ $# = 4 ] \
   || fail "fetch_pinned_source.sh was not called with tests/trust-cases.pin's repo, digest and sha256 and a DEST: $(cat "$STUB/fetch-args")"
-grep -q "^test crypto/tls .*-args -trustcases=$4/ca-certs-$pin_digest/tests/trust-cases\$" "$STUB/test-args" \
+grep -q "^test crypto/tls .*-args -trustcases=$4/tests/trust-cases\$" "$STUB/test-args" \
   || fail "crypto/tls was not run against the fetched table: $(cat "$STUB/test-args")"
 grep '^test crypto/internal/mavergreentrust' "$STUB/test-args" | grep -q -- '-run' \
   && fail "crypto/internal/mavergreentrust is ours whole: it runs without -run: $(cat "$STUB/test-args")"
