@@ -13,7 +13,7 @@ no release state, which matches the golang lines, which adopt declared state tog
 
 ## Trust
 
-- trust: keychain-union: overlay/src/crypto/x509/root_keychainunion_darwin_test.go
+- trust: mavergreen-trust 1 and 2: overlay/src/crypto/tls/compiledtrust_table_test.go
 
 ## Conformance deviations
 

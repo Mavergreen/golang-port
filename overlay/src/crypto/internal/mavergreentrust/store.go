@@ -1,0 +1,367 @@
+// Copyright 2026 Mavergreen. All rights reserved.
+// Use of this source code is governed by a BSD-style license.
+
+// Package mavergreentrust reads the trust that ca-certs compiles (formats 1
+// and 2) and matches its deny digests on raw bytes. It imports no crypto/x509,
+// so crypto/x509 and crypto/tls can both use it.
+package mavergreentrust
+
+import (
+	"bytes"
+	"crypto/sha1"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/pem"
+	"errors"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strconv"
+	"sync"
+	"sync/atomic"
+)
+
+// TrustRoot is where ca-certs publishes its compiled trust.
+const TrustRoot = "/usr/local/mavergreen/ca-certs/var/trust"
+
+// State says what Resolve and Load found.
+type State int
+
+const (
+	Missing State = iota // TrustRoot itself does not exist
+	Broken               // trust nothing
+	Ready
+)
+
+// Store is one resolved build of ca-certs' compiled trust.
+type Store struct {
+	State      State
+	Dir        string
+	Format     int
+	BrokenPath string
+	Anchors    [][]byte // DER, keychain file first
+
+	reason string
+	sha256 map[[32]byte]bool
+	sha1   map[[20]byte]bool
+	tbs    map[[32]byte]bool
+
+	memoOnce sync.Once
+	memoVal  any
+}
+
+var (
+	ErrDenied      = errors.New("certificate is denied by ca-certs' compiled trust")
+	ErrStoreBroken = errors.New("ca-certs' compiled trust store is broken; trusting nothing")
+)
+
+// Error is a verification failure caused by the compiled trust.
+type Error struct {
+	Reason error
+	Path   string
+	Err    error
+}
+
+func (e *Error) Error() string {
+	s := "x509: " + e.Reason.Error()
+	if e.Path != "" {
+		s += ": " + e.Path
+	}
+	if e.Err != nil {
+		s += ": " + e.Err.Error()
+	}
+	return s
+}
+
+func (e *Error) Unwrap() []error {
+	if e.Err != nil {
+		return []error{e.Reason, e.Err}
+	}
+	return []error{e.Reason}
+}
+
+// ParseCertificate is set by crypto/x509's init; Load uses it on anchor blocks.
+var ParseCertificate func(der []byte) error
+
+// Stderr receives the one line Report writes.
+var Stderr io.Writer = os.Stderr
+
+func reasonOf(err error) string {
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		return pe.Err.Error()
+	}
+	return err.Error()
+}
+
+// resolve is Resolve plus the reason a Broken result is broken.
+func resolve(trustRoot string, uid int) (dir string, state State, brokenPath, reason string) {
+	if _, err := os.Lstat(trustRoot); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return "", Missing, "", ""
+		}
+		return "", Broken, trustRoot, reasonOf(err)
+	}
+	cur := filepath.Join(trustRoot, "uid", strconv.Itoa(uid), "current")
+	if _, err := os.Lstat(cur); err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			return "", Broken, cur, reasonOf(err)
+		}
+		cur = filepath.Join(trustRoot, "system", "current")
+		if _, err := os.Lstat(cur); err != nil {
+			return "", Broken, cur, reasonOf(err)
+		}
+	}
+	d, err := filepath.EvalSymlinks(cur)
+	if err != nil {
+		return "", Broken, cur, reasonOf(err)
+	}
+	return d, Ready, "", ""
+}
+
+// Resolve picks uid/<uid>/current if it exists (even dangling), else
+// system/current, and resolves the symlink once. Missing means trustRoot
+// itself does not exist.
+func Resolve(trustRoot string, uid int) (dir string, state State, brokenPath string) {
+	dir, state, brokenPath, _ = resolve(trustRoot, uid)
+	return
+}
+
+func broken(path, reason string) *Store {
+	return &Store{State: Broken, BrokenPath: path, reason: reason}
+}
+
+// Load reads a resolved build directory: format, deny, keychain-anchors.pem,
+// bundle-anchors.pem, stopping at the first broken file. It never prints.
+func Load(dir string) *Store {
+	fpath := dir + "/format"
+	fb, err := os.ReadFile(fpath)
+	if err != nil {
+		return broken(fpath, reasonOf(err))
+	}
+	first, _, _ := bytes.Cut(fb, []byte("\n"))
+	s := &Store{Dir: dir}
+	switch string(first) {
+	case "mavergreen-trust 1":
+		s.Format = 1
+	case "mavergreen-trust 2":
+		s.Format = 2
+	default:
+		return broken(fpath, "unrecognized format line")
+	}
+
+	dpath := dir + "/deny"
+	db, err := os.ReadFile(dpath)
+	if err != nil {
+		return broken(dpath, reasonOf(err))
+	}
+	s.sha256 = map[[32]byte]bool{}
+	s.sha1 = map[[20]byte]bool{}
+	s.tbs = map[[32]byte]bool{}
+	if err := s.parseDeny(db); err != nil {
+		return broken(dpath, err.Error())
+	}
+
+	for _, name := range []string{"keychain-anchors.pem", "bundle-anchors.pem"} {
+		p := dir + "/" + name
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return broken(p, reasonOf(err))
+		}
+		ders, err := parseAnchors(b)
+		if err != nil {
+			return broken(p, err.Error())
+		}
+		s.Anchors = append(s.Anchors, ders...)
+	}
+	s.State = Ready
+	return s
+}
+
+func lowerHex(h string, n int) ([]byte, bool) {
+	if len(h) != n {
+		return nil, false
+	}
+	for i := 0; i < len(h); i++ {
+		c := h[i]
+		if !('0' <= c && c <= '9' || 'a' <= c && c <= 'f') {
+			return nil, false
+		}
+	}
+	b, err := hex.DecodeString(h)
+	return b, err == nil
+}
+
+func (s *Store) parseDeny(b []byte) error {
+	lineNo := 0
+	for len(b) > 0 {
+		var line []byte
+		line, b, _ = bytes.Cut(b, []byte("\n"))
+		lineNo++
+		l := string(line)
+		if l == "" || l[0] == '#' {
+			continue
+		}
+		ok := false
+		switch {
+		case len(l) > 7 && l[:7] == "sha256 ":
+			if d, good := lowerHex(l[7:], 64); good {
+				s.sha256[[32]byte(d)] = true
+				ok = true
+			}
+		case len(l) > 5 && l[:5] == "sha1 ":
+			if d, good := lowerHex(l[5:], 40); good {
+				s.sha1[[20]byte(d)] = true
+				ok = true
+			}
+		case s.Format == 2 && len(l) > 11 && l[:11] == "tbs-sha256 ":
+			if d, good := lowerHex(l[11:], 64); good {
+				s.tbs[[32]byte(d)] = true
+				ok = true
+			}
+		}
+		if !ok {
+			return errors.New("malformed line " + strconv.Itoa(lineNo))
+		}
+	}
+	return nil
+}
+
+const beginCert = "-----BEGIN CERTIFICATE-----"
+
+func parseAnchors(b []byte) ([][]byte, error) {
+	var ders [][]byte
+	rest := b
+	for {
+		var blk *pem.Block
+		blk, rest = pem.Decode(rest)
+		if blk == nil {
+			break
+		}
+		if blk.Type != "CERTIFICATE" {
+			continue
+		}
+		if ParseCertificate != nil {
+			if err := ParseCertificate(blk.Bytes); err != nil {
+				return nil, errors.New("certificate block " + strconv.Itoa(len(ders)+1) + " does not parse: " + err.Error())
+			}
+		}
+		ders = append(ders, blk.Bytes)
+	}
+	// pem.Decode skips a block it cannot decode (no END line, bad base64).
+	if bytes.Count(b, []byte(beginCert)) != len(ders) {
+		return nil, errors.New("truncated or undecodable certificate block")
+	}
+	return ders, nil
+}
+
+// Denied reports whether sha256(raw), sha1(raw) or, when tbs is not nil
+// and the store is format 2, sha256(tbs) is in deny.
+func (s *Store) Denied(raw, tbs []byte) bool {
+	if s.sha256 == nil {
+		return false
+	}
+	if s.sha256[sha256.Sum256(raw)] || s.sha1[sha1.Sum(raw)] {
+		return true
+	}
+	return tbs != nil && s.tbs[sha256.Sum256(tbs)]
+}
+
+// derHeader reads one definite-length DER header (any length form,
+// including non-minimal) and returns the header and content lengths.
+func derHeader(b []byte) (hdr, n int, ok bool) {
+	if len(b) < 2 {
+		return 0, 0, false
+	}
+	l := int(b[1])
+	if l < 0x80 {
+		return 2, l, true
+	}
+	k := l & 0x7f
+	if k == 0 || k > 4 || len(b) < 2+k {
+		return 0, 0, false
+	}
+	n = 0
+	for _, c := range b[2 : 2+k] {
+		n = n<<8 | int(c)
+	}
+	return 2 + k, n, true
+}
+
+// LiftTBS returns the first element of der's outer SEQUENCE, as a subslice,
+// when that is itself a SEQUENCE: the tbsCertificate as it appears in the
+// bytes. It is lenient and validates nothing further; nil if it does not fit.
+func LiftTBS(der []byte) []byte {
+	if len(der) < 2 || der[0] != 0x30 {
+		return nil
+	}
+	oh, on, ok := derHeader(der)
+	if !ok || on < 0 || on > len(der)-oh {
+		return nil
+	}
+	content := der[oh : oh+on]
+	if len(content) < 2 || content[0] != 0x30 {
+		return nil
+	}
+	ih, in, ok := derHeader(content)
+	if !ok || in < 0 || in > len(content)-ih {
+		return nil
+	}
+	return content[:ih+in]
+}
+
+// CheckRaw is for bytes x509 could not parse: ErrDenied if the digests of
+// der, or of its lifted tbs, are denied.
+func (s *Store) CheckRaw(der []byte) error {
+	if s.State != Ready {
+		return nil
+	}
+	if s.Denied(der, LiftTBS(der)) {
+		return &Error{Reason: ErrDenied}
+	}
+	return nil
+}
+
+// CheckLeaf fails a Broken store or a denied leaf.
+func (s *Store) CheckLeaf(raw, tbs []byte) error {
+	if s.State == Broken {
+		return &Error{Reason: ErrStoreBroken, Path: s.BrokenPath}
+	}
+	if s.Denied(raw, tbs) {
+		return &Error{Reason: ErrDenied}
+	}
+	return nil
+}
+
+// Report writes the one stderr line for a Broken or Missing store.
+func Report(s *Store) {
+	switch s.State {
+	case Broken:
+		io.WriteString(Stderr, "crypto/x509: ca-certs trust store is broken, trusting nothing: "+s.BrokenPath+": "+s.reason+"\n")
+	case Missing:
+		io.WriteString(Stderr, "crypto/x509: ca-certs is not installed (no "+TrustRoot+"); using the system verifier\n")
+	}
+}
+
+// Memo computes f once per Store.
+func (s *Store) Memo(f func() any) any {
+	s.memoOnce.Do(func() { s.memoVal = f() })
+	return s.memoVal
+}
+
+var override atomic.Pointer[Store]
+
+// Current is the process's store, resolved and reported once.
+func Current() *Store {
+	if s := override.Load(); s != nil {
+		return s
+	}
+	return current()
+}
+
+// SetForTest makes Current return s until restore is called.
+func SetForTest(s *Store) (restore func()) {
+	old := override.Swap(s)
+	return func() { override.Store(old) }
+}

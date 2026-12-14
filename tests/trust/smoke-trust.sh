@@ -6,8 +6,9 @@
 #       valid-isrgrootx2.letsencrypt.org  chains ONLY to ISRG Root X2  -> positive
 #       valid-isrgrootx1.letsencrypt.org  chains ONLY to ISRG Root X1  -> distrust target
 #       Positive is fully automated. The distrust half is semi-manual (toggle ISRG
-#       Root X1 -> Never Trust in Keychain Access; scripted keychain writes wedge
-#       SecurityAgent -- see mavericks-tailscale ws1-keychain-enum-spike).
+#       Root X1 -> Never Trust in Keychain Access, which ca-certs compiles into its trust;
+#       scripted keychain writes wedge SecurityAgent -- see mavericks-tailscale
+#       ws1-keychain-enum-spike).
 set -eu
 here="$(cd "$(dirname "$0")" && pwd)"
 # spec: PORT.md, the build chain -- the line is GO_LINE (126, 127, ...), never a literal here; the toolchain is the line's installed product.
@@ -43,35 +44,22 @@ esac
 
 cat <<'EOF'
 
--- Distrust acceptance, admin domain (semi-manual) --
+-- Distrust acceptance (semi-manual) --
+Go trusts ca-certs' compiled trust (/usr/local/mavergreen/ca-certs/var/trust), which ca-certs
+recompiles from the keychains when a trust setting changes; nothing here reads SSL_CERT_*.
 1. Keychain Access -> System keychain -> ISRG Root X1 -> Trust ->
    "When using this certificate: Never Trust" (authenticate as admin).
-2. Re-run: valid-isrgrootx1 must flip to REJECTED ("certificate signed by unknown authority").
-   If it still VERIFIES, check whether the CA bundle now carries a self-signed root for that
-   chain (e.g. ISRG Root YR); if so the test target, not the code, needs changing.
-3. Restore: set ISRG Root X1 back to "Use System Defaults".
+2. Wait about a second for ca-certs to recompile, then re-run: valid-isrgrootx1 must flip to
+   REJECTED, and the error must say the certificate is denied ("certificate is denied by
+   ca-certs' compiled trust"). A plain "unknown authority" means the deny did not reach Go.
+3. Restore: set ISRG Root X1 back to "Use System Defaults", wait about a second, and re-run:
+   VERIFIED again.
 
--- User trust domain, both verifiers (semi-manual; issue #9) --
-Run ON the box: the line's tests/trust/acceptance-onbox.sh after each change below.
+-- User trust domain (semi-manual; issue #9) --
 4. ( cd <the line>/tests/trust/capture && go run . untrusted-root.badssl.com ) | awk '/BEGIN/{n++} n==2' > /tmp/badssl-root.pem
    Keychain Access -> File -> Import Items -> /tmp/badssl-root.pem into the "login" keychain.
-   Get Info -> Trust -> "When using this certificate: Always Trust".
-   Expect: untrusted-root.badssl.com VERIFIED in [union] AND [native] (the script's REJECTED
-   expectation for it fails -- that failure is the pass here), and userdeny prints
-   "ok user Always Trust ... BadSSL ... verifies".
-5. Same certificate -> "Never Trust". Expect untrusted-root.badssl.com REJECTED in both modes, and
-   userdeny "ok user Never Trust ... BadSSL ... rejected".
+   Get Info -> Trust -> "When using this certificate: Always Trust". Wait about a second.
+   Expect: go run verify_tls.go https://untrusted-root.badssl.com/ VERIFIED.
+5. Same certificate -> "Never Trust"; wait about a second. Expect REJECTED ... denied.
 6. Restore: delete the BadSSL certificate from the "login" keychain.
-
--- User -> admin fall-through, [union] (semi-manual) --
-The BadSSL root is untrusted anyway, so this check hands it in as its own CA bundle -- then only
-a keychain Never Trust can reject it:
-   ( cd <the line>/tests/trust && SSL_CERT_FILE=/tmp/badssl-root.pem go run verify_tls.go https://untrusted-root.badssl.com/ )
-7. With the BadSSL certificate in no keychain, run that: expect VERIFIED (the bundle anchors it).
-8. Import /tmp/badssl-root.pem into the "System" keychain; Get Info -> Trust ->
-   "Secure Sockets Layer (SSL)" = Never Trust (authenticate as admin). Import it into the
-   "login" keychain too; Get Info -> Trust -> "Secure Mime (S/MIME)" = Always Trust, the rest
-   "no value specified". Run it again: expect REJECTED ("unknown authority"). The user's
-   S/MIME-only setting says nothing about SSL, so the admin's Never Trust applies.
-9. Restore: delete the BadSSL certificate from both the "login" and "System" keychains.
 EOF

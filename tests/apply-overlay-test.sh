@@ -19,36 +19,32 @@ expect_exit() {
   grep -q -- "$match" "$t/out" || fail "$name: message lacks '$match': $(cat "$t/out")"
 }
 
+# spec: tests/apply-overlay-test.sh -- the overlay's files: ca-certs' compiled-trust store, crypto/x509's hooks and legacy SecTrust, crypto/tls's tests
+(cd "$here/overlay" && find src -type f ! -name '._*' ! -name .DS_Store | sort) > "$t/want"
+test "$(wc -l < "$t/want" | tr -d ' ')" = 14 || fail "overlay should hold exactly fourteen files, has: $(cat "$t/want")"
+if grep -rl '@SSLDIR@' "$here/overlay" >/dev/null; then fail "an overlay file still carries @SSLDIR@: $(grep -rl '@SSLDIR@' "$here/overlay")"; fi
+if ls "$here"/overlay/$x/root_keychainunion* >/dev/null 2>&1; then fail "the keychain union is retired, but the overlay still has $(ls "$here"/overlay/$x/root_keychainunion*)"; fi
+
 mkgo "$t/go"
-expect_exit 0 "happy run" "overlay applied" "$t/go" /x/etc/openssl
-for f in "$here"/overlay/$x/* "$here"/overlay/$x/testdata/*; do
-  [ -f "$f" ] || continue
-  b=${f#"$here"/overlay/$x/}
-  [ -f "$t/go/$x/$b" ] || fail "overlay file $b was not copied"
-  [ "$b" = root_keychainunion_darwin.go ] && continue
-  cmp -s "$f" "$t/go/$x/$b" || fail "$b differs from overlay/"
-done
-grep -q '/x/etc/openssl/certs/ca-certificates.crt' "$t/go/$x/root_keychainunion_darwin.go" \
-  || fail "ssldir was not baked into root_keychainunion_darwin.go"
-(cd "$here/overlay" && find src -type f | sort) > "$t/want"
-test "$(wc -l < "$t/want" | tr -d ' ')" = 6 || fail "overlay should hold exactly six files, has: $(cat "$t/want")"
+expect_exit 0 "happy run" "overlay applied" "$t/go"
+while read -r f; do
+  [ -f "$t/go/$f" ] || fail "overlay file $f was not copied"
+  cmp -s "$here/overlay/$f" "$t/go/$f" || fail "$f differs from overlay/ (the overlay is copied verbatim)"
+done < "$t/want"
 (cd "$t/go" && find src -type f ! -path src/crypto/x509/root.go | sort) > "$t/got"
 cmp -s "$t/want" "$t/got" || fail "copied files differ from overlay. want: $(cat "$t/want") got: $(cat "$t/got")"
-if grep -r '@SSLDIR@' "$t/go/src" >/dev/null; then fail "@SSLDIR@ survives in the Go tree"; fi
 
 mkgo "$t/g2"
-expect_exit 2 "missing argument" "usage" "$t/g2"
-expect_exit 2 "relative ssldir" "absolute" "$t/g2" etc/openssl
-expect_exit 2 "ssldir with #" "#" "$t/g2" "/x/a#b"
-expect_exit 2 "ssldir with &" "&" "$t/g2" "/x/a&b"
+expect_exit 2 "missing argument" "usage" 
+expect_exit 2 "the retired ssldir argument" "usage" "$t/g2" /x/etc/openssl
 mkdir -p "$t/notgo"
-expect_exit 2 "not a Go tree" "root.go" "$t/notgo" /x/etc/openssl
+expect_exit 2 "not a Go tree" "root.go" "$t/notgo"
 
 mkgo "$t/g3"
-last=$x/testdata/keychainunion-isrgrootx1-chain.pem
-mkdir -p "$t/g3/$x/testdata"
+last=$(tail -1 "$t/want")
+mkdir -p "$(dirname "$t/g3/$last")"
 : > "$t/g3/$last"
-expect_exit 1 "collision" "$t/g3/$last" "$t/g3" /x/etc/openssl
+expect_exit 1 "collision" "$t/g3/$last" "$t/g3"
 grep -q 'upstream now ships a file of that name' "$t/out" || fail "collision message lacks the upstream explanation"
 while read -r o; do
   [ "$o" = "$last" ] && continue
@@ -57,16 +53,12 @@ done < "$t/want"
 
 mkdir -p "$t/port"
 cp "$here/apply-overlay.sh" "$t/port/"
-cp -R "$here/overlay" "$t/port/overlay"
-for f in "$t"/port/overlay/$x/*; do
-  [ -f "$f" ] || continue
-  grep -v '@SSLDIR@' "$f" > "$f.new"; mv "$f.new" "$f"
-done
+mkdir -p "$t/port/overlay"
 mkgo "$t/g4"
 rc=0
-sh "$t/port/apply-overlay.sh" "$t/g4" /x/etc/openssl >"$t/out" 2>&1 || rc=$?
-[ "$rc" = 1 ] || fail "no placeholder: exit $rc, want 1"
-grep -q 'substituted nothing' "$t/out" || fail "no placeholder: message lacks 'substituted nothing'"
+sh "$t/port/apply-overlay.sh" "$t/g4" >"$t/out" 2>&1 || rc=$?
+[ "$rc" = 1 ] || fail "empty overlay: exit $rc, want 1"
+grep -q 'holds no files' "$t/out" || fail "empty overlay: message lacks 'holds no files': $(cat "$t/out")"
 
 # spec: apply-overlay.sh -- the copies are 0644 whatever the port's own files are (a git archive unpacked as root keeps 0664)
 mkdir -p "$t/port2"
@@ -74,10 +66,10 @@ cp "$here/apply-overlay.sh" "$t/port2/"
 cp -R "$here/overlay" "$t/port2/overlay"
 find "$t/port2/overlay" -type f -exec chmod 666 {} +
 mkgo "$t/g5"
-(umask 000 && sh "$t/port2/apply-overlay.sh" "$t/g5" /x/etc/openssl) >"$t/out" 2>&1 || fail "mode run: $(cat "$t/out")"
+(umask 000 && sh "$t/port2/apply-overlay.sh" "$t/g5") >"$t/out" 2>&1 || fail "mode run: $(cat "$t/out")"
 w="$(cd "$t/g5" && find src -type f ! -path src/crypto/x509/root.go \( -perm -020 -o -perm -002 -o -perm -100 \) | sed -n 1p)"
 [ -z "$w" ] || fail "$w kept a group or world write or an execute bit; overlay files are 0644"
 n="$(cd "$t/g5" && find src -type f ! -path src/crypto/x509/root.go -perm -644 | wc -l | tr -d ' ')"
-[ "$n" = 6 ] || fail "want all six overlay files at least 0644, $n are"
+[ "$n" = 14 ] || fail "want all fourteen overlay files at least 0644, $n are"
 
-echo "PASS: apply-overlay.sh copies, substitutes, and refuses safely"
+echo "PASS: apply-overlay.sh copies verbatim and refuses safely"

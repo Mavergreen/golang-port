@@ -60,12 +60,12 @@ mk "$n/bin/mavericks-clang"
 mkdir -p "$n/etc/openssl/certs"; : > "$n/etc/openssl/certs/ca-certificates.crt"; echo license > "$n/LICENSE"
 for f in bin/go bin/gofmt pkg/tool/darwin_arm64/compile; do macho "$c/$f" arm64; done
 mk "$c/bin/mavericks-cross-clang"
-# spec: build/package.sh -- crypto/x509's CA-bundle defaults (PORT.md invariant 7) name family paths, as the real overlay does; the line's
-#       standalone-text deviation excuses them, so the checker must be handed the line's INGREDIENTS.md
+# spec: build/package.sh -- crypto/internal/mavergreentrust names ca-certs' compiled trust, /usr/local/mavergreen/ca-certs/var/trust, as the
+#       real overlay does; ca-certs is a declared require of both pkgs, so the archive checker passes it with no deviation
 for r in "$n" "$c"; do
-  mkdir -p "$r/src/crypto/x509"
-  printf 'package x509\n\nvar p = []string{"/usr/local/mavergreen/ca-certs/etc/openssl/certs/ca-certificates.crt", "%s/etc/openssl/certs/ca-certificates.crt"}\n' \
-    "$PREFIX" > "$r/src/crypto/x509/root_keychainunion_darwin.go"
+  mkdir -p "$r/src/crypto/internal/mavergreentrust"
+  printf 'package mavergreentrust\n\nconst TrustRoot = "/usr/local/mavergreen/ca-certs/var/trust"\n' \
+    > "$r/src/crypto/internal/mavergreentrust/store.go"
 done
 # spec: build/package.sh -- a group-writable staged file: the payload and the archive both drop the bit, and the staging keeps it
 chmod 775 "$n/bin/gofmt"
@@ -116,8 +116,9 @@ grep -qx "$top/etc/openssl/certs/ca-certificates.crt" "$t/na.list" || fail "nati
 grep -qx "$xtop/bin/go" "$t/xa.list" || fail "cross archive has no $xtop/bin/go"
 grep -q 'mavergreen\.plist$' "$t/na.list" "$t/xa.list" && fail "an archive holds the pkg manifest"
 grep -qx "$xtop/SDKs" "$t/xa.list" && fail "the cross archive holds the SDKs link: sdk10-9 is a require, the wrapper finds the SDK"
-grep -q 'excused by standalone-text:src/crypto/x509/root_keychainunion_darwin\*\.go' "$t/native.err" "$t/cross.err" \
-  || fail "the line's standalone-text deviation did not excuse crypto/x509's defaults: $(cat "$t/native.err")"
+grep -q "$top/src/crypto/internal/mavergreentrust/store.go" "$t/na.list" || fail "native archive has no crypto/internal/mavergreentrust"
+grep -q 'standalone-text' "$t/native.err" "$t/cross.err" \
+  && fail "a standalone-text deviation was used, but naming ca-certs needs none: $(cat "$t/native.err")"
 # spec: build/package.sh -- the archive is staged after build_component_pkg.sh normalises modes, so it agrees with the pkg
 m="$(tar -tvzf "$na" | awk -v p="$top/bin/gofmt" '$NF == p { print $1 }')"
 [ "$m" = -rwxr-xr-x ] || fail "the archive's bin/gofmt is '$m', want -rwxr-xr-x (group write dropped, as in the pkg)"
@@ -170,6 +171,10 @@ grep -q 'longboat' "$t/rx" && fail "cross pkg must not require Longboat (check a
 grep -qx 'sdk10-9' "$t/rx" || fail "cross pkg must require sdk10-9, requires: $(tr '\n' ' ' < "$t/rx")"
 grep -qx 'sdk10-9' "$t/rn" || fail "native pkg must require sdk10-9 (its wrapper names it), requires: $(tr '\n' ' ' < "$t/rn")"
 grep -q 'clang22-cross' "$t/rn" && fail "native pkg must not require clang22-cross"
+# spec: build/package.sh -- Go programs read ca-certs' compiled trust, so both pkgs require the ca-certs that ships the format-1 compiler
+for v in rn rx; do
+  grep -qx 'ca-certs>=3.135.0-mavericks.3' "$t/$v" || fail "$v pkg must require ca-certs>=3.135.0-mavericks.3, requires: $(tr '\n' ' ' < "$t/$v")"
+done
 echo "ok: requires"
 for p in xn xx; do
   for comp in "$t/$p"/*.pkg; do
@@ -242,9 +247,10 @@ sh "$here/build/package.sh" native > "$t/self.out" 2> "$t/self.err" && fail "nat
 grep -q 'self-reference' "$t/self.err" || fail "the checker's finding is shown: $(cat "$t/self.err")"
 grep -q 'check-standalone-archive.sh refused' "$t/self.err" || fail "package.sh says the checker refused: $(cat "$t/self.err")"
 rm -f "$n/bin/self"
-# spec: build/package.sh -- without the line's deviation, the CA-bundle defaults are findings (the self-reference and ca-certs)
-cp -R "$fx" "$t/line-nodev"; rm -f "$t/line-nodev/INGREDIENTS.md"
-LINE_ROOT="$t/line-nodev" sh "$here/build/package.sh" native > "$t/nodev.out" 2> "$t/nodev.err" && fail "native packaged with no standalone-text deviation in the line"
-grep -q 'root_keychainunion_darwin.go names /usr/local/mavergreen/ca-certs' "$t/nodev.err" || fail "the undeclared ca-certs finding: $(cat "$t/nodev.err")"
+# spec: build/package.sh -- a line still declaring the keychain union's retired standalone-text deviation fails: it excuses nothing now
+cp -R "$fx" "$t/line-olddev"
+printf '\n- standalone-text:src/crypto/x509/root_keychainunion_darwin*.go: the retired CA-bundle default list\n' >> "$t/line-olddev/INGREDIENTS.md"
+LINE_ROOT="$t/line-olddev" sh "$here/build/package.sh" native > "$t/olddev.out" 2> "$t/olddev.err" && fail "native packaged with a stale standalone-text deviation"
+grep -q 'root_keychainunion_darwin\*.go excuses nothing' "$t/olddev.err" || fail "the stale deviation finding: $(cat "$t/olddev.err")"
 echo "ok: refusals"
 echo "PASS: package"

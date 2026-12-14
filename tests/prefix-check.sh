@@ -30,7 +30,7 @@ for fx in $lines; do
   [ "$cross" = "/usr/local/mavergreen/go$line-cross" ] \
     || { echo "FAIL: line $line: CROSS_PREFIX is '$cross', expected /usr/local/mavergreen/go$line-cross"; fail=1; }
   [ "$ca" = "/usr/local/mavergreen/go$line/etc/openssl" ] \
-    || { echo "FAIL: line $line: CA_DIR is compiled into every program either toolchain builds, so it must be inside the native tree: got '$ca'"; fail=1; }
+    || { echo "FAIL: line $line: CA_DIR is the pkg's shipped bundle directory (unused by Go's trust since 2.0.0, retired in a queued follow-up), so it must still be inside the native tree: got '$ca'"; fail=1; }
 done
 [ "$n" -gt 0 ] || { echo "FAIL: no tests/fixtures/line-* to derive prefixes from"; exit 1; }
 

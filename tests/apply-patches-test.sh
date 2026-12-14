@@ -37,14 +37,12 @@ for line in line-126 line-127; do
   w="$t/w-$line"; mkgo "$w/go"
   run $line "$w" || fail "$line: apply-patches exited nonzero: $(cat "$t/out")"
   grep -q '// hook applied' "$w/go/$x/root.go" || fail "$line: hook patch not applied"
-  for f in root_keychainunion.go root_keychainunion_darwin.go root_keychainunion_darwin_test.go root_keychainunion_other.go root_keychainunion_test.go testdata/keychainunion-isrgrootx1-chain.pem; do
-    [ -f "$w/go/$x/$f" ] || fail "$line: overlay file $f missing"
+  for f in $(cd "$here/overlay" && find src -type f ! -name '._*' ! -name .DS_Store); do
+    cmp -s "$here/overlay/$f" "$w/go/$f" || fail "$line: overlay file $f missing or not copied verbatim"
   done
+  [ -f "$w/go/$x/root_legacysectrust_darwin.go" ] || fail "$line: the overlay's legacy SecTrust file is missing"
   grep -q 'func gorootRelativeCC' "$w/go/src/cmd/go/internal/cfg/cfg.go" || fail "$line: port patch 0020 not applied"
   grep -q "the port's patches" "$t/out" || fail "$line: the port's patches are not reported: $(cat "$t/out")"
-  if grep -r '@SSLDIR@' "$w/go/src" >/dev/null; then fail "$line: @SSLDIR@ survives"; fi
-  grep -q "/usr/local/mavergreen/go${line#line-}/etc/openssl/certs/ca-certificates.crt" "$w/go/$x/root_keychainunion_darwin.go" \
-    || fail "$line: CA path not baked into root_keychainunion_darwin.go"
   n=$(find "$w/go" \( -name '*.orig' -o -name '*.rej' -o -name '*~' \) | wc -l | tr -d ' ')
   [ "$n" = 0 ] || fail "$line: $n .orig/.rej files left behind"
 done

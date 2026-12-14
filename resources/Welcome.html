@@ -4,7 +4,7 @@
 (Mavericks), into <code>/usr/local/mavergreen/go@GO_LINE@/</code>.</p>
 <p>Open a new Terminal window: <code>go</code> and <code>go-@GO_LINE@</code> are on your <code>PATH</code>, and
 <code>go build</code> works out of the box &mdash; cgo included &mdash; producing 10.9-safe binaries with
-modern TLS (verified against the system keychain plus a bundled CA set).</p>
+modern TLS, verified against the trust that <b>ca-certs</b> compiles from your keychain and the Mozilla roots. This installer checks for ca-certs.</p>
 <p>Every <code>go build</code> for 10.9 links with <b>clang22</b>, pure-Go programs too. Install clang22 first (from
 Mavergreen's clang-22 releases, or with Longboat; the cross toolchain wants clang22-cross); this installer checks for it. You do not need the Command Line Tools.</p>
 <p>A background updater (Sparkle) checks daily for new releases. Built from

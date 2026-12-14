@@ -87,6 +87,9 @@ rm -rf "$scr"
 set -- --stage "$root" --product "$product" --name "$name" --group go --line "$line" --version "$PKG_VERSION" \
   --exclude "bin/$wrapper" --requires "$req" --scripts-out "$scr"
 set -- "$@" --requires sdk10-9
+# spec: PORT.md, trust invariants -- every Go program either toolchain builds trusts ca-certs' compiled trust, so both pkgs require the
+#       ca-certs release that ships the format-1 compiler (shipyard's comparator orders -mavericks.N: 3.135.0-mavericks.3 is 3.135.0.3)
+set -- "$@" --requires "ca-certs>=3.135.0-mavericks.3"
 UPD_APP="${UPD_APP:-$upd_default}"
 if [ -d "$UPD_APP" ]; then
   set -- "$@" --updater-app "$UPD_APP"
@@ -122,7 +125,7 @@ rm -f "$comp"   # intermediate: only the floored product archive ships
 #       anywhere (stage_standalone.sh). The cross tree's SDKs -> ../sdk10-9/SDKs link stays the pkg's: sdk10-9 is a declared require and
 #       the wrapper finds the SDK itself, so the archive is staged from a copy of the product tree without that link, leaving the pkg
 #       root as it was. check-standalone-archive.sh judges it against the staged manifest, whose requires the wrappers may name, and
-#       the line's INGREDIENTS.md, whose standalone-text deviations excuse crypto/x509's CA-bundle defaults (PORT.md invariant 7).
+#       the line's INGREDIENTS.md. crypto/internal/mavergreentrust names ca-certs' var/trust, which the ca-certs require excuses.
 #       It runs after build_component_pkg.sh, which normalises the root's modes, so the archive's modes are the pkg's.
 archive="$out/$product-$PKG_VERSION-macos-$arch.tar.gz"
 rm -f "$archive"

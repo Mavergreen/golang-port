@@ -1,0 +1,1 @@
+On a Mac, Go programs now ignore SSL_CERT_FILE and SSL_CERT_DIR, and no longer read a bundled CA file; add or distrust roots in Keychain Access instead.
