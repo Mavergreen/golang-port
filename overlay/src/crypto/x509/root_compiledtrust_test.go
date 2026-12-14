@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 )
@@ -433,4 +434,91 @@ func TestCompiledTrustPoolMemoized(t *testing.T) {
 	if a != b || a.len() != 2 {
 		t.Fatalf("compiledTrustPool: %p (%d certs), %p; want one memoized pool of 2", a, a.len(), b)
 	}
+}
+
+// ctResetSystemRoots gives a test a fresh, not-yet-loaded system-roots state,
+// and leaves a fresh one behind so later tests load lazily again.
+func ctResetSystemRoots(t *testing.T) {
+	t.Helper()
+	reset := func() {
+		systemRootsMu.Lock()
+		defer systemRootsMu.Unlock()
+		once = sync.Once{}
+		systemRoots, systemRootsErr = nil, nil
+		fallbacksSet, useFallbackRoots = false, false
+	}
+	reset()
+	t.Cleanup(reset)
+}
+
+// A Ready or Broken store owns darwin's system roots: neither SetFallbackRoots
+// (before or after the roots load) nor GODEBUG=x509usefallbackroots=1 displaces
+// it. A Missing store keeps upstream's fallback behaviour.
+func TestCompiledTrustFallbackDoesNotDisplaceStore(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("the store serves the system roots only on darwin")
+	}
+	p := ctMint(t)
+	fallback := func() *CertPool { return ctPool(p.r2) }
+	wantOnlyR1 := func(t *testing.T) {
+		t.Helper()
+		pool, err := SystemCertPool()
+		if err != nil {
+			t.Fatalf("SystemCertPool: %v", err)
+		}
+		if pool.len() != 1 || !pool.contains(p.r1) {
+			t.Fatalf("SystemCertPool has %d certs (r1: %v, r2: %v); want only the store's anchor r1", pool.len(), pool.contains(p.r1), pool.contains(p.r2))
+		}
+	}
+
+	t.Run("ready, forced, set before load", func(t *testing.T) {
+		ctResetSystemRoots(t)
+		ctStore(t, 1, nil, p.r1)
+		t.Setenv("GODEBUG", "x509usefallbackroots=1")
+		SetFallbackRoots(fallback())
+		wantOnlyR1(t)
+	})
+	t.Run("ready, forced, set after load", func(t *testing.T) {
+		ctResetSystemRoots(t)
+		ctStore(t, 1, nil, p.r1)
+		t.Setenv("GODEBUG", "x509usefallbackroots=1")
+		systemRootsPool()
+		SetFallbackRoots(fallback())
+		wantOnlyR1(t)
+	})
+	t.Run("ready, no anchors", func(t *testing.T) {
+		ctResetSystemRoots(t)
+		ctStore(t, 1, nil)
+		t.Setenv("GODEBUG", "")
+		SetFallbackRoots(fallback())
+		pool, err := SystemCertPool()
+		if err != nil || pool.len() != 0 {
+			t.Fatalf("SystemCertPool = %d certs, %v; want the store's empty pool", pool.len(), err)
+		}
+	})
+	for _, after := range []bool{false, true} {
+		t.Run("broken, set after load "+strconv.FormatBool(after), func(t *testing.T) {
+			ctResetSystemRoots(t)
+			t.Cleanup(mavergreentrust.SetForTest(&mavergreentrust.Store{State: mavergreentrust.Broken, BrokenPath: "/broken/deny"}))
+			t.Setenv("GODEBUG", "x509usefallbackroots=1")
+			if after {
+				systemRootsPool()
+			}
+			SetFallbackRoots(fallback())
+			pool, err := SystemCertPool()
+			if pool != nil || !errors.Is(err, mavergreentrust.ErrStoreBroken) {
+				t.Fatalf("SystemCertPool = %v, %v; want ErrStoreBroken", pool, err)
+			}
+		})
+	}
+	t.Run("missing, forced: upstream", func(t *testing.T) {
+		ctResetSystemRoots(t)
+		t.Cleanup(mavergreentrust.SetForTest(&mavergreentrust.Store{State: mavergreentrust.Missing}))
+		t.Setenv("GODEBUG", "x509usefallbackroots=1")
+		fb := fallback()
+		SetFallbackRoots(fb)
+		if systemRootsPool() != fb {
+			t.Fatal("a missing store must leave upstream's fallback in charge")
+		}
+	})
 }

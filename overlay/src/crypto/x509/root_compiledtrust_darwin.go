@@ -21,3 +21,11 @@ func compiledTrustPlatformRoots() (*CertPool, bool, error) {
 		return &CertPool{systemPool: true}, true, nil
 	}
 }
+
+// compiledTrustOwnsSystemRoots reports whether the store, not a program's
+// SetFallbackRoots pool, decides darwin's system roots (the fallback hooks in
+// initSystemRoots and SetFallbackRoots): a ready or broken store does, even
+// with GODEBUG=x509usefallbackroots=1; a missing one leaves upstream's fallback.
+func compiledTrustOwnsSystemRoots() bool {
+	return mavergreentrust.Current().State != mavergreentrust.Missing
+}

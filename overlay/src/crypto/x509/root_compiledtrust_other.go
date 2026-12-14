@@ -7,3 +7,6 @@ package x509
 
 // compiledTrustPlatformRoots leaves every other system's roots to upstream.
 func compiledTrustPlatformRoots() (*CertPool, bool, error) { return nil, false, nil }
+
+// compiledTrustOwnsSystemRoots leaves every other system's fallback to upstream.
+func compiledTrustOwnsSystemRoots() bool { return false }
