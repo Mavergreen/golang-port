@@ -81,7 +81,7 @@ bump** of this port (`tests/port-md-test.sh` holds every name here to the overla
 | 0013-root-darwin-legacy-sectrust.patch (Go 1.27 and later: `root_darwin.go`, `systemVerify`) | `legacySecTrust`, `legacySecTrustEvaluate` |
 | 0016-root-loadsystemroots-compiledtrust-hook.patch (Go 1.27 and later: `root.go`, `loadSystemRoots`) | `compiledTrustPlatformRoots` (darwin: `root_compiledtrust_darwin.go`; elsewhere: `root_compiledtrust_other.go`) |
 | 0017-root-fallback-compiledtrust-hook.patch (`root.go`, `initSystemRoots` and `SetFallbackRoots`) | `compiledTrustOwnsSystemRoots` |
-| 0018-root-test-darwin-keychainunion.patch (tests: Go 1.27 and later `root_test.go`, `verify_test.go`, `hybrid_pool_test.go`; Go 1.26 `verify_test.go`, `hybrid_pool_test.go`) | `compiledTrustOwnsSystemRoots` (Go 1.27's `TestSSLCertEnvOverride`) |
+| 0018-root-test-darwin-keychainunion.patch (tests: crypto/x509's `root_test.go`, `verify_test.go`, `hybrid_pool_test.go`; crypto/tls's `bogo_shim_test.go`) | `compiledTrustOwnsSystemRoots` (Go 1.27's `TestSSLCertEnvOverride`), `mavergreentrust.SetForTest` (`TestFallback`, the BoGo shim) |
 | 0020-tls-compiledtrust.patch (`crypto/tls/handshake_client.go`, `verifyServerCertificate`) | `mavergreentrust.Current`, `mavergreentrust.Store.CheckRaw`, `mavergreentrust.Store.CheckLeaf`, `mavergreentrust.Error` |
 | 0021-deps-test-mavergreentrust.patch (`go/build/deps_test.go`) | — (places `crypto/internal/mavergreentrust` in the dependency graph) |
 
@@ -124,11 +124,11 @@ on newer pragmas and runtime/cgo builds with `-Werror`, so on-box cgo builds fai
 *Reconsider:* if runtime/cgo drops `-Werror` or its pragmas.
 
 ### 0005-macos-sectrustsettings-wrappers.patch
-Hook. Restores the SecTrustSettings wrappers upstream removed in 1.26 (Go 1.24/1.18 code), plus the
-older-macOS SecTrust calls and `SecTrustGetCssmResultCode`. *Why:* Apple's verifier below 10.15 needs the older calls
-(invariant 8, through the overlay's `root_legacysectrust_darwin.go`). The SecTrustSettings wrappers served the keychain union
-golang-port 2.0.0 retired, and nothing calls them now. *Reconsider:* drop the SecTrustSettings half when a line next reworks
-this patch; keep the SecTrust half while 10.9 is a target.
+Hook. Restores the older-macOS SecTrust calls upstream removed in 1.26 (Go 1.24 code: `SecTrustResultType`,
+`SecTrustGetCertificateCount`, `SecTrustGetCertificateAtIndex`), plus `SecTrustGetCssmResultCode`; `SecTrustEvaluate` is still
+upstream's. *Why:* Apple's verifier below 10.15 needs the older calls (invariant 8: the lines' 0013 and the overlay's
+`root_legacysectrust_darwin.go`). The SecTrustSettings wrappers it restored for the keychain union are gone from both lines
+since golang-port 2.0.0; the file name is kept. *Reconsider:* never while 10.9 is a target.
 
 ### 0006-macos-sectrustsettings-trampolines.patch
 Hook. The assembly trampolines for 0005's wrappers. *Why/Reconsider:* as 0005.
@@ -182,16 +182,20 @@ and a broken store's error with a usable pool. A missing store and other platfor
 Hook (tests; every line, cut per minor). Upstream tests that assert upstream's darwin semantics skip on darwin: `TestEnvVars`
 and `TestLoadSystemCertsLoadColonSeparatedDirs` (env-exclusive roots, which darwin deliberately lacks — invariant 5), and
 `TestIssue51759` (verify_test.go) and `TestHybridPool` (hybrid_pool_test.go), which assume Apple's verifier is the default
-(Apple's error strings; AIA-fetched intermediates — invariants 1, 8). Its skip reasons still name the keychain union, the
-model golang-port 2.0.0 retired; `tests/on-target/run.sh` matches them as they are. `TestSSLCertEnvOverride` keeps running
+(Apple's error strings; AIA-fetched intermediates — invariants 1, 8). The reasons say "the compiled trust store serves" and
+"Go's verifier over the compiled trust store is the default"; `tests/on-target/run.sh` matches those. `TestSSLCertEnvOverride` keeps running
 and asserts on darwin that `x509sslcertoverrideplatform` has no effect: the roots are the store, or upstream's `systemPool`
 marker exactly when `compiledTrustOwnsSystemRoots` is false (ca-certs missing). `tests/on-target/run.sh` requires all four
 skips, each with its exact reason, and `TestSSLCertEnvOverride` passing (`tests/on-target-trust-test.sh` proves the check).
 **Go 1.26** builds `TestEnvVars` and `TestLoadSystemCertsLoadColonSeparatedDirs` (root_unix_test.go) only for the BSDs,
 Linux and Solaris, never darwin, and has no `TestSSLCertEnvOverride` (`x509sslcertoverrideplatform` arrived in 1.27);
 golang-126's 0018 skips the other two with the same reason strings, and on 1.26 the suite requires those two skips and fails
-if any of the other three runs (its per-minor list is then stale). *Reconsider:* when upstream's tests stop asserting
-upstream's darwin semantics; reword the skip reasons (and the suite's match) when a line next reworks this patch.
+if any of the other three runs (its per-minor list is then stale). Upstream's `TestFallback` tests the fallback swap, which
+darwin keeps only while ca-certs is missing (0017), so on darwin it runs with `mavergreentrust.SetForTest` holding a missing
+store, whatever the host has installed; `TestCompiledTrustFallbackDoesNotDisplaceStore` covers a ready or broken one. crypto/tls's
+BoGo shim (`bogo_shim_test.go`) does the same on darwin, because BoGo's runner fails a shim that writes to stderr, as a missing
+store's one line would. *Reconsider:* when upstream's tests stop asserting upstream's darwin semantics; when the reasons
+change, change the suite's match with them.
 
 ### 0020-cmd-go-goroot-relative-cc.patch
 Port patch (line-independent, in this port's `patches/`; `build/apply-patches.sh` applies it after the line's hook patches, and
@@ -213,7 +217,8 @@ denied (a `CertificateVerificationError` wrapping `ErrDenied`, with no `Unverifi
 error. When x509 verification will not run but a callback that sees the peer's certificates will (`InsecureSkipVerify` with
 `VerifyPeerCertificate` or `VerifyConnection`, or a rejected ECH with `EncryptedClientHelloRejectionVerify`), `CheckLeaf`
 runs before any callback: a broken store fails store-broken (a `mavergreentrust.Error`), a denied leaf denied. Plain
-`InsecureSkipVerify` with neither callback is upstream, unchecked. Resumption is unchanged (the full handshake already
+`InsecureSkipVerify` with neither callback is upstream, unchecked, except that the unparseable-certificate deny reason applies
+even under plain `InsecureSkipVerify` (upstream fails that handshake on the parse error anyway; a denied one fails denied). Resumption is unchanged (the full handshake already
 checked those certificates). *Why:* invariant 6 — x509's veto (0010) never sees bytes it cannot parse, nor a pinned
 connection that skips `Verify`. Its number is the line's; the port's own 0020-cmd-go-goroot-relative-cc.patch is a
 different patch (the port's patches are applied after the line's). *Reconsider:* when upstream reshapes

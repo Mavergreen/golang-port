@@ -58,14 +58,14 @@ good() {
     echo "--- PASS: TestFallbackPanic (0.00s)"
     if [ "$1" = 27 ]; then
       echo "--- PASS: TestSSLCertEnvOverride (0.06s)"
-      echo "    root_test.go:129: darwin: the keychain union serves the system roots and SSL_CERT_* shapes its bundle files without replacing it (PORT.md)"
+      echo "    root_test.go:129: darwin: the compiled trust store serves the system roots, and SSL_CERT_FILE and SSL_CERT_DIR are not honoured (PORT.md invariant 5)"
       echo "--- SKIP: TestEnvVars (0.00s)"
-      echo "    root_test.go:259: darwin: the keychain union serves the system roots and SSL_CERT_* shapes its bundle files without replacing it (PORT.md)"
+      echo "    root_test.go:259: darwin: the compiled trust store serves the system roots, and SSL_CERT_FILE and SSL_CERT_DIR are not honoured (PORT.md invariant 5)"
       echo "--- SKIP: TestLoadSystemCertsLoadColonSeparatedDirs (0.00s)"
     fi
-    echo "    verify_test.go:1704: darwin: Go's verifier over the keychain union is the default, not Apple's (PORT.md)"
+    echo "    verify_test.go:1704: darwin: Go's verifier over the compiled trust store is the default, not Apple's (PORT.md)"
     echo "--- SKIP: TestIssue51759 (0.00s)"
-    echo "    hybrid_pool_test.go:24: darwin: Go's verifier over the keychain union is the default, and it does no AIA fetching (PORT.md)"
+    echo "    hybrid_pool_test.go:24: darwin: Go's verifier over the compiled trust store is the default, and it does no AIA fetching (PORT.md)"
     echo "--- SKIP: TestHybridPool (0.00s)"
     echo PASS; printf 'ok  \tcrypto/x509\t3.205s\n'
   } > "$t/transcript-x509"
@@ -125,10 +125,10 @@ expect "no TestFallbackPanic" x509 '/TestFallbackPanic/d' "upstream TestFallback
 expect "no TestSSLCertEnvOverride" x509 '/TestSSLCertEnvOverride/d' "TestSSLCertEnvOverride did not pass"
 expect "TestEnvVars passes" x509 's/SKIP: TestEnvVars /PASS: TestEnvVars /' "upstream TestEnvVars did not SKIP on darwin"
 expect "TestHybridPool missing" x509 '/TestHybridPool/d' "upstream TestHybridPool did not SKIP on darwin"
-expect "wrong reason" x509 's/root_test.go:259: darwin: the keychain union serves/root_test.go:259: no network/' \
+expect "wrong reason" x509 's/root_test.go:259: darwin: the compiled trust store serves/root_test.go:259: no network/' \
   "TestLoadSystemCertsLoadColonSeparatedDirs skipped, but its reason is not patch 0018's"
 expect "reason without darwin:" x509 's/verify_test.go:1704: darwin: /verify_test.go:1704: /' "TestIssue51759 skipped, but its reason is not patch 0018's"
-expect "reasons swapped" x509 's/root_test.go:129: darwin: .*/root_test.go:129: darwin: Go'"'"'s verifier over the keychain union is the default (PORT.md)/' \
+expect "reasons swapped" x509 's/root_test.go:129: darwin: .*/root_test.go:129: darwin: Go'"'"'s verifier over the compiled trust store is the default (PORT.md)/' \
   "TestEnvVars skipped, but its reason is not patch 0018's"
 expect "a SKIP with no reason line" x509 '/hybrid_pool_test.go:24:/d' "TestHybridPool skipped, but its reason is not patch 0018's"
 expect "no ok line" x509 '/^ok /d' "go test crypto/x509 did not report ok"
@@ -186,7 +186,7 @@ EXTRA='--- PASS: TestEnvVars (0.00s)'
 expect126 "TestEnvVars ran" x509 '' "upstream TestEnvVars ran on darwin, but Go 1.26 does not build it there"
 EXTRA='--- PASS: TestSSLCertEnvOverride (0.00s)'
 expect126 "TestSSLCertEnvOverride ran" x509 '' "upstream TestSSLCertEnvOverride ran on darwin, but Go 1.26 does not build it there"
-EXTRA='    root_test.go:129: darwin: the keychain union serves the system roots (PORT.md)
+EXTRA='    root_test.go:129: darwin: the compiled trust store serves the system roots (PORT.md)
 --- SKIP: TestEnvVars (0.00s)'
 expect126 "a 1.27-only SKIP on 1.26" x509 '' "tests skipped on the target"
 EXTRA=

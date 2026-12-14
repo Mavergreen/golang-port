@@ -120,8 +120,8 @@ done
 #       indented "root_test.go:NNN: darwin: ..." line just before the "--- SKIP: Test (...)" line.
 for t in $skips; do
   case "$t" in
-    TestEnvVars|TestLoadSystemCertsLoadColonSeparatedDirs) reason="the keychain union serves" ;;
-    *) reason="Go's verifier over the keychain union is the default" ;;
+    TestEnvVars|TestLoadSystemCertsLoadColonSeparatedDirs) reason="the compiled trust store serves" ;;
+    *) reason="Go's verifier over the compiled trust store is the default" ;;
   esac
   if printf '%s\n' "$out" | grep -q "^--- SKIP: $t "; then
     skipreason="$(printf '%s\n' "$out" | grep -B1 "^--- SKIP: $t " | head -n1)"
