@@ -1,0 +1,1 @@
+Go programs on a Mac now trust the roots ca-certs compiles from your keychains and the Mozilla list, and refuse any certificate you mark Never Trust.

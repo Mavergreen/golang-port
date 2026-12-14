@@ -1,0 +1,1 @@
+To stop a Go program trusting a root, mark it Never Trust in Keychain Access; the change takes effect within about a second.

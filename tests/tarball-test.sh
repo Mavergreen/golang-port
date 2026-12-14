@@ -39,7 +39,7 @@ cmp -s "$t/want" "$t/files" || fail "file list differs. want: $(cat "$t/want") g
 
 mkdir -p "$t/go/src/crypto/x509" && : > "$t/go/src/crypto/x509/root.go"
 rc=0
-sh "$x/apply-overlay.sh" "$t/go" /x/etc/openssl >"$t/log" 2>&1 || rc=$?
+sh "$x/apply-overlay.sh" "$t/go" >"$t/log" 2>&1 || rc=$?
 [ "$rc" = 0 ] || fail "extracted apply-overlay.sh exit $rc: $(cat "$t/log")"
 
 # spec: build/tarball.sh -- reproducible: the same commit gives the same bytes (gzip -n, git archive's fixed mtimes)

@@ -4,10 +4,10 @@
 #       mavericks-vm guest after installing the line's native pkg (and clang22, which cgo and the external link need).
 #       usage: GO_LINE=127 sh tests/on-target/run.sh        (GOROOT=<dir> overrides /usr/local/mavergreen/go$GO_LINE; GO_LINE is then
 #              read from `go version`)
-#       Covers: go version; crypto/x509's keychain-union, fallback and SSL_CERT_FILE tests, and patch 0018's darwin SKIPs with their reasons
-#       (per Go minor: the tests that exist on darwin in that minor); the pure-Go link (default, CGO_ENABLED=0 and a go test
-#       binary all run); a cgo program that defines its own SecTrustEvaluateWithError; a cgo hello; both verifiers rejecting an
-#       untrusted chain; and no build prints a linker warning (tests/on-target/build-output.sh). Nothing here skips: a missing prerequisite is a failure, so the suite never passes by examining less.
+#       Covers: go version; ca-certs' compiled trust (crypto/internal/mavergreentrust, crypto/x509's CompiledTrust, DenyProbe, LegacySecTrust
+#       and fallback tests, crypto/tls against the installed ca-certs' consumer table, patch 0018's darwin SKIPs with their reasons per Go
+#       minor, and an untrusted chain rejected through the installed store); the pure-Go link (default, CGO_ENABLED=0 and a go test
+#       binary all run); a cgo program that defines its own SecTrustEvaluateWithError; a cgo hello; and no build prints a linker warning (tests/on-target/build-output.sh). Nothing here skips: a missing prerequisite is a failure, so the suite never passes by examining less.
 #       Exits 0 only when every check passed.
 set -eu
 fail=0
@@ -44,15 +44,40 @@ minor="$(printf '%s\n' "$ver" | sed -n 's/^go version go1\.\([0-9][0-9]*\).*/\1/
 printf '%s\n' "$ver" | grep -q ' darwin/amd64$' || bad "go version should end darwin/amd64: $ver"
 gomod="go 1.$minor"
 
-# spec: on-target suite, check 2 -- the keychain-union trust tests, run on the toolchain's own source (needs clang22: crypto/x509 links cgo-free, the test binary links through the wrapper),
-#       with the upstream tests the lines' patch 0018 answers for darwin. The lines' Linux CI cannot run any of them (tests/trust-static.sh
-#       covers the rest), so nothing here is optional.
-out="$(go test crypto/x509 -run 'KeychainUnion|Fallback|TestEnvVars|ColonSeparatedDirs|SSLCertEnvOverride|TestIssue51759|TestHybridPool' -count=1 -v 2>&1)" \
-  || { printf '%s\n' "$out" | tail -40; bad "go test crypto/x509 failed"; }
-ot_check_output "crypto/x509 tests" "$out"
-printf '%s\n' "$out" | grep -q '^ok[[:space:]]' || bad "go test crypto/x509 did not report ok"
-failed="$(printf '%s\n' "$out" | grep -E '^[[:space:]]*--- FAIL: ' || true)"
-[ -z "$failed" ] || bad "tests failed on the target: $failed"
+# spec: on-target suite, check 2 -- ca-certs' compiled trust, run on the toolchain's own source (needs clang22: the test binaries link through
+#       the wrapper). crypto/internal/mavergreentrust runs whole (it is ours); crypto/x509 runs its CompiledTrust, DenyProbe and LegacySecTrust
+#       tests and the upstream tests the lines' patch 0018 answers for darwin; crypto/tls runs its CompiledTrust tests against the consumer
+#       table of the installed ca-certs, the pkg's requirement, so a missing table fails. The lines' Linux CI cannot run the darwin half
+#       (tests/trust-static.sh covers the rest), so nothing here is optional. TRUST_CASES and CA_CERTS_TRUST name another table and store
+#       directory (tests/on-target-trust-test.sh).
+table="${TRUST_CASES:-/usr/local/mavergreen/ca-certs/share/ca-certs/trust-cases}"
+trustdir="${CA_CERTS_TRUST:-/usr/local/mavergreen/ca-certs/var/trust}"
+nrows=""
+if [ -d "$table/consumer" ]; then
+  nrows="$(find "$table/consumer" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ')"
+else
+  bad "no ca-certs consumer table at $table -- ca-certs (which the pkg requires) is missing, or older than its trust-cases table"
+fi
+# spec: on-target suite, check 2 -- gotest <var> <package> <go test args...>: runs one package's tests, leaves the transcript in <var>, and fails
+#       a nonzero exit, a missing ok line, a FAIL line or a linker warning, naming the package
+gotest() {
+  _gt_var=$1; _gt_pkg=$2; shift 2
+  _gt_rc=0
+  _gt_out="$(go test "$_gt_pkg" "$@" 2>&1)" || _gt_rc=$?
+  [ "$_gt_rc" = 0 ] || { printf '%s\n' "$_gt_out" | tail -40; bad "go test $_gt_pkg failed"; }
+  ot_check_output "$_gt_pkg tests" "$_gt_out"
+  printf '%s\n' "$_gt_out" | grep -q '^ok[[:space:]]' || bad "go test $_gt_pkg did not report ok"
+  _gt_failed="$(printf '%s\n' "$_gt_out" | grep -E '^[[:space:]]*--- FAIL: ' || true)"
+  [ -z "$_gt_failed" ] || bad "tests failed on the target ($_gt_pkg): $_gt_failed"
+  eval "$_gt_var=\"\$_gt_out\""
+}
+gotest out_store crypto/internal/mavergreentrust -count=1 -v
+gotest out crypto/x509 -run 'CompiledTrust|DenyProbe|LegacySecTrust|Fallback|TestEnvVars|ColonSeparatedDirs|SSLCertEnvOverride|TestIssue51759|TestHybridPool' -count=1 -v
+if [ -n "$nrows" ]; then
+  gotest out_tls crypto/tls -run CompiledTrust -count=1 -v -args -trustcases="$table"
+else
+  gotest out_tls crypto/tls -run CompiledTrust -count=1 -v
+fi
 # spec: on-target suite, check 2 -- each line's patch 0018 skips, with one reason per test, the upstream tests that assert upstream's darwin semantics.
 #       Which of them exist on darwin depends on the Go minor: Go 1.26 builds TestEnvVars and TestLoadSystemCertsLoadColonSeparatedDirs
 #       (root_unix_test.go) only for the BSDs, Linux and Solaris, and has no TestSSLCertEnvOverride (x509sslcertoverrideplatform arrived in
@@ -69,12 +94,16 @@ else
   skips="" absent=""
 fi
 skipre="$(printf '%s' "$skips" | tr ' ' '|')"
-# spec: on-target suite, check 2 -- patch 0018's SKIPs are expected; any other skip is a test that did not run here
-skipped="$(printf '%s\n' "$out" | grep -E '^[[:space:]]*--- SKIP: ' \
+# spec: on-target suite, check 2 -- patch 0018's SKIPs are expected; any other skip, in any of the three packages, is a test that did not run here
+skipped="$(printf '%s\n%s\n%s\n' "$out_store" "$out" "$out_tls" | grep -E '^[[:space:]]*--- SKIP: ' \
   | grep -v -E "^--- SKIP: ($skipre) " || true)"
 [ -z "$skipped" ] || bad "tests skipped on the target (they must run here): $skipped"
-passed="$(printf '%s\n' "$out" | grep -c '^--- PASS: Test[A-Za-z_]*KeychainUnion' || true)"
-[ "$passed" -ge 27 ] || bad "expected >=27 KeychainUnion tests to pass, saw $passed -- did -run match nothing?"
+passed="$(printf '%s\n' "$out" | grep -c '^--- PASS: TestCompiledTrust' || true)"
+[ "$passed" -ge 14 ] || bad "expected >=14 CompiledTrust tests to pass in crypto/x509, saw $passed -- did -run match nothing?"
+for t in TestDenyProbeNeverAccepts TestDenyProbeIgnoresUnrelatedServerCert TestDenyProbeTerminatesOnCycle \
+  TestLegacySecTrustRejectsUntrusted TestLegacySecTrustSystemVerifyVerifiesChain TestLegacySecTrustTypedErrors; do
+  printf '%s\n' "$out" | grep -q "^--- PASS: $t " || bad "$t did not pass"
+done
 for t in TestFallback TestFallbackPanic; do
   printf '%s\n' "$out" | grep -q "^--- PASS: $t " || bad "upstream $t did not pass"
 done
@@ -106,7 +135,44 @@ for t in $skips; do
 done
 nskips="$(printf '%s' "$skips" | wc -w | tr -d ' ')"
 if [ "$minor" -ge 27 ]; then also=", TestSSLCertEnvOverride"; else also=""; fi
-echo "ok   crypto/x509: $passed KeychainUnion tests, TestFallback, TestFallbackPanic$also; patch 0018's $nskips SKIPs with their reasons"
+echo "ok   crypto/internal/mavergreentrust: $(printf '%s\n' "$out_store" | grep -c '^--- PASS: ' || true) tests"
+echo "ok   crypto/x509: $passed CompiledTrust, 3 DenyProbe and 3 LegacySecTrust tests, TestFallback, TestFallbackPanic$also; patch 0018's $nskips SKIPs with their reasons"
+# spec: on-target suite, check 2 -- ca-certs' consumer table: TestCompiledTrustTable passes one subtest per consumer/*/ row
+tlspassed="$(printf '%s\n' "$out_tls" | grep -c '^--- PASS: TestCompiledTrust' || true)"
+[ "$tlspassed" -ge 9 ] || bad "expected >=9 CompiledTrust tests to pass in crypto/tls, saw $tlspassed -- did -run match nothing?"
+if [ -n "$nrows" ]; then
+  if printf '%s\n' "$out_tls" | grep -q '^--- PASS: TestCompiledTrustTable '; then
+    rows="$(printf '%s\n' "$out_tls" | grep -c '^[[:space:]]*--- PASS: TestCompiledTrustTable/' || true)"
+    if [ "$rows" = "$nrows" ]; then echo "ok   crypto/tls: ca-certs' consumer table at $table, $rows rows of $nrows; $tlspassed CompiledTrust tests"
+    else bad "TestCompiledTrustTable passed $rows rows, but the table at $table has $nrows"; fi
+  else
+    bad "TestCompiledTrustTable did not pass"
+  fi
+fi
+
+# spec: on-target suite, check 2 -- the real store: tests/trust/untrusted, a chain to an unknown CA, verified with the installed ca-certs' compiled
+#       trust, is rejected as untrusted and the program says nothing on stderr. Only when ca-certs has no var/trust yet (an installed ca-certs
+#       that compiles no trust) is Go's missing-store behaviour accepted -- Apple's verifier, and its one stderr line -- and the suite says so.
+cp -R "$here/trust/untrusted" "$tmp/untrusted"
+printf 'module untrusted\n\n%s\n' "$gomod" > "$tmp/untrusted/go.mod"
+if ot_build "untrusted" "$tmp/untrusted" go build -o "$tmp/untrusted.bin" .; then
+  want='REJECTED x509.UnknownAuthorityError'
+  rs_out="$("$tmp/untrusted.bin" 2>"$tmp/untrusted.err")" || true
+  rs_err="$(cat "$tmp/untrusted.err")"
+  if [ "$rs_out" != "$want" ]; then
+    if [ -d "$trustdir" ]; then bad "real store [$trustdir]: want '$want', got: $rs_out"; else bad "real store [missing $trustdir]: want '$want', got: $rs_out"; fi
+  elif [ -d "$trustdir" ]; then
+    if [ -z "$rs_err" ]; then echo "ok   real store [$trustdir]: $rs_out"
+    else bad "real store [$trustdir]: the program said on stderr: $rs_err"; fi
+  else
+    case "$rs_err" in
+      *"ca-certs is not installed"*)
+        [ "$(printf '%s\n' "$rs_err" | wc -l | tr -d ' ')" = 1 ] || bad "real store: the missing-store line must be one line, got: $rs_err"
+        echo "ok   real store: MISSING -- $trustdir does not exist (the installed ca-certs compiles no trust yet), so Go used Apple's verifier: $rs_out" ;;
+      *) bad "real store: $trustdir does not exist, but the program did not say ca-certs is missing (stderr: ${rs_err:-empty})" ;;
+    esac
+  fi
+else bad "untrusted: the fixture does not build"; fi
 
 # spec: on-target suite, check 3 -- pure-go-link: a pure-Go program must be 10.9-safe -- external-linked through the wrapper (Recaulk, minos 10.9), not internal-linked
 #       to Go's own floor with clock_gettime unresolved. Each build must run here.
@@ -165,19 +231,6 @@ if ot_build "hello-cgo" "$tmp/hello" go build -o "$tmp/hello.bin" .; then
   if out="$("$tmp/hello.bin" 2>&1)"; then echo "ok   hello-cgo: $out"
   else bad "hello-cgo: does not run: $out"; fi
 else bad "hello-cgo: build failed"; fi
-
-# spec: on-target suite, check 6 -- native-verifier-untrusted: a chain to an unknown CA is rejected by the union and by Apple's verifier alike
-cp -R "$here/trust/untrusted" "$tmp/untrusted"
-printf 'module untrusted\n\n%s\n' "$gomod" > "$tmp/untrusted/go.mod"
-if ot_build "untrusted" "$tmp/untrusted" go build -o "$tmp/untrusted.bin" .; then
-  want='REJECTED x509.UnknownAuthorityError'
-  for mode in default native; do
-    if [ "$mode" = native ]; then out="$(GODEBUG=x509usefallbackroots=0 "$tmp/untrusted.bin" 2>&1)" || true
-    else out="$("$tmp/untrusted.bin" 2>&1)" || true; fi
-    if [ "$out" = "$want" ]; then echo "ok   untrusted [$mode]: $out"
-    else bad "untrusted [$mode]: want '$want', got: $out"; fi
-  done
-else bad "untrusted: the fixture does not build"; fi
 
 [ "$fail" = 0 ] || exit 1
 echo "PASS: on-target"

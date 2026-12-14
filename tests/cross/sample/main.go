@@ -14,7 +14,7 @@ import (
 )
 
 // A cgo + TLS app cross-built by the -cross toolchain: proves cgo links 10.9-safe AND the
-// keychain-union trust model (baked into std) verifies a modern chain on the target 10.9 box.
+// compiled-trust model (ca-certs' store, read by std) verifies a modern chain on the target 10.9 box.
 func main() {
 	fmt.Printf("cross ok pid=%d\n", int64(C.my_pid()))
 	c := &http.Client{Timeout: 20 * time.Second}

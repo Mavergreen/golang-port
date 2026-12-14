@@ -99,10 +99,10 @@ export WORK
 
 export PREFIX="/usr/local/mavergreen/go${GO_LINE}"
 export MACOS_MIN="10.9"
-# spec: PORT.md, the build chain -- Both products bake the SAME CA convention path into the std trust model: the NATIVE prefix's bundle
-#       dir. Native populates it; cross-built apps look there.
+# spec: PORT.md, the build chain -- the native pkg still ships a CA bundle at CA_DIR, which no Go program reads since golang-port 2.0.0
+#       (ca-certs' compiled trust); retiring it, CA_URL and fetch-ca.sh is queued.
 export CROSS_PREFIX="/usr/local/mavergreen/go${GO_LINE}-cross"
-export CA_DIR="$PREFIX/etc/openssl"   # @SSLDIR@ substitution target (native == cross)
+export CA_DIR="$PREFIX/etc/openssl"
 export WLU_SYMS="_xpc_date_create_from_current"
 # spec: PORT.md, the build chain -- CA bundle: curl.se cacert.pem; its SHA-256 is the line's, in line.env.
 export CA_URL="https://curl.se/ca/cacert.pem"
