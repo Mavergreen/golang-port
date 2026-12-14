@@ -1,0 +1,9 @@
+// Copyright 2026 Mavergreen. All rights reserved.
+// Use of this source code is governed by a BSD-style license.
+
+//go:build !darwin || ios
+
+package x509
+
+// compiledTrustPlatformRoots leaves every other system's roots to upstream.
+func compiledTrustPlatformRoots() (*CertPool, bool, error) { return nil, false, nil }
