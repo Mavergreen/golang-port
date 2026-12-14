@@ -89,7 +89,7 @@ if [ "$("$go" env GOHOSTOS)" != darwin ]; then
   elif ! sh "$SHIPYARD_SCRIPTS/fetch_pinned_source.sh" "$pin_repo" "$pin_digest" "$pin_sha" "$tmp/cases"; then
     bad "could not fetch ca-certs' trust-cases table at tests/trust-cases.pin ($pin_repo $pin_digest)"
   else
-    # fetch_pinned_source.sh renames the tarball's top directory (<name>-<digest>) to DEST itself
+    # platform: fetch_pinned_source.sh extracts the tarball's one top-level directory (<name>-<digest>) as DEST itself
     table="$tmp/cases/$pin_dir"
     [ -d "$table/consumer" ] || { bad "the fetched ca-certs tree has no consumer/ in $pin_dir (the directory tests/trust-cases.pin names)"; table=""; }
   fi

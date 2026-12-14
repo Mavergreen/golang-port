@@ -1,1 +1,1 @@
-To stop a Go program trusting a root, mark it Never Trust in Keychain Access; the change applies to Go programs started after it, and a running program keeps the trust it read at its first verification until it restarts.
+To stop Go programs trusting a root, mark it Never Trust in Keychain Access. Programs started afterwards obey it; a running program keeps its trust until it restarts.
