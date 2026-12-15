@@ -1,1 +1,1 @@
-The toolchains no longer ship a CA bundle; Go programs use the trust ca-certs compiles.
+The toolchains no longer ship a CA bundle; Go programs on a Mac use the trust ca-certs compiles.
