@@ -19,31 +19,32 @@ func init() {
 	}
 }
 
-// compiledTrustBeforeVerify runs after Verify's errNotParsed checks. A broken
-// store fails every verification, caller Roots included. A ready store's
-// anchors are the roots when the caller supplies none, which also keeps
-// darwin's systemVerify out of it. A missing store changes nothing.
-func compiledTrustBeforeVerify(c *Certificate, opts *VerifyOptions) error {
+// compiledTrustBeginVerify runs after Verify's errNotParsed checks and
+// returns the store the rest of that verification uses, so one verification
+// reads one ca-certs build. A broken store fails every verification, caller
+// Roots included. A ready store's anchors are the roots when the caller
+// supplies none, which also keeps darwin's systemVerify out of it. A missing
+// store changes nothing.
+func compiledTrustBeginVerify(c *Certificate, opts *VerifyOptions) (*mavergreentrust.Store, error) {
 	s := mavergreentrust.Current()
 	switch s.State {
 	case mavergreentrust.Broken:
-		return &mavergreentrust.Error{Reason: mavergreentrust.ErrStoreBroken, Path: s.BrokenPath, Err: UnknownAuthorityError{Cert: c}}
+		return s, &mavergreentrust.Error{Reason: mavergreentrust.ErrStoreBroken, Path: s.BrokenPath, Err: UnknownAuthorityError{Cert: c}}
 	case mavergreentrust.Ready:
 		if opts.Roots == nil {
 			opts.Roots = compiledTrustPool(s)
 		}
 	}
-	return nil
+	return s, nil
 }
 
 func compiledTrustDenied(s *mavergreentrust.Store, cert *Certificate) bool {
 	return s.Denied(cert.Raw, cert.RawTBSCertificate)
 }
 
-// compiledTrustFilterDenied drops every chain holding a denied cert, the
+// compiledTrustFilterDeniedIn drops every chain holding a cert s denies, the
 // anchor it reaches included. If that drops them all, the result is denied.
-func compiledTrustFilterDenied(c *Certificate, chains [][]*Certificate) ([][]*Certificate, error) {
-	s := mavergreentrust.Current()
+func compiledTrustFilterDeniedIn(s *mavergreentrust.Store, c *Certificate, chains [][]*Certificate) ([][]*Certificate, error) {
 	if s.State != mavergreentrust.Ready || len(chains) == 0 {
 		return chains, nil
 	}
@@ -66,20 +67,37 @@ func compiledTrustFilterDenied(c *Certificate, chains [][]*Certificate) ([][]*Ce
 	return kept, nil
 }
 
-// compiledTrustAfterVerify sees every failure after compiledTrustBeforeVerify
-// passed. It may only turn a failure into denied, when the deny probe hits;
-// the denied error wraps the original one.
-func compiledTrustAfterVerify(c *Certificate, opts *VerifyOptions, err error) error {
+// compiledTrustAfterVerifyIn sees every failure after compiledTrustBeginVerify
+// passed. It may only turn a failure into denied, when the deny probe of s
+// hits; the denied error wraps the original one.
+func compiledTrustAfterVerifyIn(s *mavergreentrust.Store, c *Certificate, opts *VerifyOptions, err error) error {
 	if err == nil {
 		return nil
 	}
 	if errors.Is(err, mavergreentrust.ErrDenied) || errors.Is(err, mavergreentrust.ErrStoreBroken) {
 		return err
 	}
-	if compiledTrustDenyProbe(c, opts) {
+	if compiledTrustDenyProbe(s, c, opts) {
 		return &mavergreentrust.Error{Reason: mavergreentrust.ErrDenied, Err: err}
 	}
 	return err
+}
+
+// The hooks a golang-port 2.0.0 line's 0010 calls; each looks up the store
+// itself, so a build published mid-verification can mix with the one it
+// began on. A line on this port calls the store-passing hooks above.
+
+func compiledTrustBeforeVerify(c *Certificate, opts *VerifyOptions) error {
+	_, err := compiledTrustBeginVerify(c, opts)
+	return err
+}
+
+func compiledTrustFilterDenied(c *Certificate, chains [][]*Certificate) ([][]*Certificate, error) {
+	return compiledTrustFilterDeniedIn(mavergreentrust.Current(), c, chains)
+}
+
+func compiledTrustAfterVerify(c *Certificate, opts *VerifyOptions, err error) error {
+	return compiledTrustAfterVerifyIn(mavergreentrust.Current(), c, opts, err)
 }
 
 // compiledTrustProbeDepth caps the probe: issuers more than this many steps
@@ -93,8 +111,7 @@ const compiledTrustProbeDepth = 16
 // exactly when its shortest path is that short, so a breadth-first walk that
 // visits each cert once gives the answer, and ends on cycles and self-issued
 // loops.
-func compiledTrustDenyProbe(c *Certificate, opts *VerifyOptions) bool {
-	s := mavergreentrust.Current()
+func compiledTrustDenyProbe(s *mavergreentrust.Store, c *Certificate, opts *VerifyOptions) bool {
 	if s.State != mavergreentrust.Ready {
 		return false
 	}
@@ -122,6 +139,10 @@ func compiledTrustDenyProbe(c *Certificate, opts *VerifyOptions) bool {
 	}
 	return false
 }
+
+// compiledTrustRootsStore is the store darwin's system roots were last set
+// from by compiledTrustFollowSystemRoots; systemRootsMu guards it.
+var compiledTrustRootsStore *mavergreentrust.Store
 
 // compiledTrustPool is the store's anchors as a CertPool, built once per store.
 func compiledTrustPool(s *mavergreentrust.Store) *CertPool {

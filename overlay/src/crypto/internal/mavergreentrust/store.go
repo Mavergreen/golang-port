@@ -34,10 +34,11 @@ const (
 	Ready
 )
 
-// Store is one resolved build of ca-certs' compiled trust.
+// Store is one resolved build of ca-certs' compiled trust. A Store never
+// changes once Load returns it.
 type Store struct {
 	State      State
-	Dir        string
+	Dir        string // the resolved build-N directory it was read from
 	Format     int
 	BrokenPath string
 	Anchors    [][]byte // DER, keychain file first
@@ -132,8 +133,13 @@ func broken(path, reason string) *Store {
 	return &Store{State: Broken, BrokenPath: path, reason: reason}
 }
 
+// missing is the one Missing store.
+var missing = &Store{State: Missing}
+
 // Load reads a resolved build directory: format, deny, keychain-anchors.pem,
 // bundle-anchors.pem, stopping at the first broken file. It never prints.
+// dir must be the build itself, not current, so one Load reads one build.
+// Without ParseCertificate the anchors cannot be checked, so the store is broken.
 func Load(dir string) *Store {
 	fpath := dir + "/format"
 	fb, err := os.ReadFile(fpath)
@@ -165,6 +171,9 @@ func Load(dir string) *Store {
 
 	for _, name := range []string{"keychain-anchors.pem", "bundle-anchors.pem"} {
 		p := dir + "/" + name
+		if ParseCertificate == nil {
+			return broken(p, "no certificate parser")
+		}
 		b, err := os.ReadFile(p)
 		if err != nil {
 			return broken(p, reasonOf(err))
@@ -230,6 +239,7 @@ func (s *Store) parseDeny(b []byte) error {
 
 const beginCert = "-----BEGIN CERTIFICATE-----"
 
+// parseAnchors needs ParseCertificate set.
 func parseAnchors(b []byte) ([][]byte, error) {
 	var ders [][]byte
 	rest := b
@@ -239,17 +249,21 @@ func parseAnchors(b []byte) ([][]byte, error) {
 		if blk == nil {
 			break
 		}
+		n := strconv.Itoa(len(ders) + 1)
+		// spec: CONSUMER.md rule 3 -- the compiler writes only certificate
+		//       blocks, so any other block is a file it did not write.
 		if blk.Type != "CERTIFICATE" {
-			continue
+			return nil, errors.New("block " + n + " is " + blk.Type + ", not CERTIFICATE")
 		}
-		if ParseCertificate != nil {
-			if err := ParseCertificate(blk.Bytes); err != nil {
-				return nil, errors.New("certificate block " + strconv.Itoa(len(ders)+1) + " does not parse: " + err.Error())
-			}
+		if err := ParseCertificate(blk.Bytes); err != nil {
+			return nil, errors.New("certificate block " + n + " does not parse: " + err.Error())
 		}
 		ders = append(ders, blk.Bytes)
 	}
 	// pem.Decode skips a block it cannot decode (no END line, bad base64).
+	// spec: CONSUMER.md rule 3 -- text between blocks is fine, but text that
+	//       holds a BEGIN CERTIFICATE line counts as a block, so a file whose
+	//       text quotes one reads as broken: fail closed, as for a cut block.
 	if bytes.Count(b, []byte(beginCert)) != len(ders) {
 		return nil, errors.New("truncated or undecodable certificate block")
 	}
@@ -334,13 +348,20 @@ func (s *Store) CheckLeaf(raw, tbs []byte) error {
 	return nil
 }
 
-// Report writes the one stderr line for a Broken or Missing store.
-func Report(s *Store) {
+func reportLine(s *Store) string {
 	switch s.State {
 	case Broken:
-		io.WriteString(Stderr, "crypto/x509: ca-certs trust store is broken, trusting nothing: "+s.BrokenPath+": "+s.reason+"\n")
+		return "crypto/x509: ca-certs trust store is broken, trusting nothing: " + s.BrokenPath + ": " + s.reason + "\n"
 	case Missing:
-		io.WriteString(Stderr, "crypto/x509: ca-certs is not installed (no "+TrustRoot+"); using the system verifier\n")
+		return "crypto/x509: ca-certs is not installed (no " + TrustRoot + "); using the system verifier\n"
+	}
+	return ""
+}
+
+// Report writes the one stderr line for a Broken or Missing store.
+func Report(s *Store) {
+	if l := reportLine(s); l != "" {
+		io.WriteString(Stderr, l)
 	}
 }
 
@@ -352,7 +373,9 @@ func (s *Store) Memo(f func() any) any {
 
 var override atomic.Pointer[Store]
 
-// Current is the process's store, resolved and reported once.
+// Current is the store for ca-certs' current build. On darwin it resolves
+// current on every call and reads a build only when current names a new one;
+// a store's stderr line is written when the process moves to it.
 func Current() *Store {
 	if s := override.Load(); s != nil {
 		return s

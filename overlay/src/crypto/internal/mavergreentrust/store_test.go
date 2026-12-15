@@ -12,6 +12,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -36,7 +37,7 @@ func pemOf(der string) string {
 }
 
 // build writes a build directory; "" for a file name's content is written
-// as an empty file, and a nil entry in skip omits it.
+// as an empty file.
 func build(t *testing.T, format, deny, keychain, bundle string) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -103,7 +104,9 @@ func TestLoadMissingFiles(t *testing.T) {
 	stubParse(t)
 	for _, name := range []string{"deny", "keychain-anchors.pem", "bundle-anchors.pem", "format"} {
 		dir := build(t, "mavergreen-trust 1\n", "", "", "")
-		os.Remove(filepath.Join(dir, name))
+		if err := os.Remove(filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
 		s := Load(dir)
 		if s.State != Broken || s.BrokenPath != dir+"/"+name {
 			t.Errorf("missing %s: state %v path %q", name, s.State, s.BrokenPath)
@@ -113,11 +116,15 @@ func TestLoadMissingFiles(t *testing.T) {
 		t.Skip("root reads anything")
 	}
 	dir := build(t, "mavergreen-trust 1\n", "", "", "")
-	os.Chmod(dir+"/format", 0)
+	if err := os.Chmod(dir+"/format", 0); err != nil {
+		t.Fatal(err)
+	}
 	if s := Load(dir); s.State != Broken || s.BrokenPath != dir+"/format" {
 		t.Errorf("unreadable format: %v %q", s.State, s.BrokenPath)
 	}
-	os.Chmod(dir, 0)
+	if err := os.Chmod(dir, 0); err != nil {
+		t.Fatal(err)
+	}
 	defer os.Chmod(dir, 0o755)
 	if s := Load(dir); s.State != Broken || s.BrokenPath != dir+"/format" {
 		t.Errorf("unreadable dir: %v %q", s.State, s.BrokenPath)
@@ -145,6 +152,28 @@ func TestLoadUnparseableAnchorBlock(t *testing.T) {
 	}
 }
 
+func TestLoadNoCertificateParser(t *testing.T) {
+	old := ParseCertificate
+	ParseCertificate = nil
+	defer func() { ParseCertificate = old }()
+	dir := build(t, "mavergreen-trust 1\n", "", pemOf("a"), "")
+	if s := Load(dir); s.State != Broken || s.BrokenPath != dir+"/keychain-anchors.pem" {
+		t.Errorf("state %v path %q", s.State, s.BrokenPath)
+	}
+}
+
+func TestLoadNonCertificateBlock(t *testing.T) {
+	stubParse(t)
+	crl := string(pem.EncodeToMemory(&pem.Block{Type: "X509 CRL", Bytes: []byte("crl")}))
+	for _, c := range []string{crl, pemOf("a") + crl, crl + pemOf("a")} {
+		dir := build(t, "mavergreen-trust 1\n", "", "", c)
+		s := Load(dir)
+		if s.State != Broken || s.BrokenPath != dir+"/bundle-anchors.pem" {
+			t.Errorf("%q: state %v path %q", c, s.State, s.BrokenPath)
+		}
+	}
+}
+
 func TestLoadTextBetweenBlocks(t *testing.T) {
 	stubParse(t)
 	dir := build(t, "mavergreen-trust 1\n", "", "# keychain\n"+pemOf("a")+"some text\n", "Subject: x\n"+pemOf("b"))
@@ -165,13 +194,18 @@ func TestResolve(t *testing.T) {
 	}
 	mk := func(sub string) string {
 		d := filepath.Join(root, "builds", strings.ReplaceAll(sub, "/", "_"))
-		os.MkdirAll(d, 0o755)
-		os.MkdirAll(filepath.Join(root, sub), 0o755)
-		os.Remove(filepath.Join(root, sub, "current"))
+		for _, m := range []string{d, filepath.Join(root, sub)} {
+			if err := os.MkdirAll(m, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
 		if err := os.Symlink(d, filepath.Join(root, sub, "current")); err != nil {
 			t.Fatal(err)
 		}
-		r, _ := filepath.EvalSymlinks(d)
+		r, err := filepath.EvalSymlinks(d)
+		if err != nil {
+			t.Fatal(err)
+		}
 		return r
 	}
 	sys := mk("system")
@@ -189,8 +223,12 @@ func TestResolve(t *testing.T) {
 
 func TestResolveDanglingUserCurrent(t *testing.T) {
 	root := t.TempDir()
-	os.MkdirAll(root+"/system/current", 0o755) // a good system build must not rescue it
-	os.MkdirAll(root+"/uid/"+strconv.Itoa(501), 0o755)
+	// a good system build must not rescue it
+	for _, d := range []string{root + "/system/current", root + "/uid/" + strconv.Itoa(501)} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := os.Symlink(root+"/gone", root+"/uid/501/current"); err != nil {
 		t.Fatal(err)
 	}
@@ -200,9 +238,12 @@ func TestResolveDanglingUserCurrent(t *testing.T) {
 }
 
 func TestDenied(t *testing.T) {
+	stubParse(t)
 	raw, tbs := []byte("raw bytes"), []byte("tbs bytes")
 	r256, r1, t256 := sha256.Sum256(raw), sha1.Sum(raw), sha256.Sum256(tbs)
 	other := []byte("other")
+	near := r256
+	near[31] ^= 1
 	for _, c := range []struct {
 		name, format, deny string
 		raw, tbs           []byte
@@ -212,7 +253,7 @@ func TestDenied(t *testing.T) {
 		{"sha1", "1", "sha1 " + hex.EncodeToString(r1[:]) + "\n", raw, nil, true},
 		{"tbs", "2", "tbs-sha256 " + hex.EncodeToString(t256[:]) + "\n", other, tbs, true},
 		{"tbs nil means none", "2", "tbs-sha256 " + hex.EncodeToString(t256[:]) + "\n", other, nil, false},
-		{"near miss", "1", "sha256 " + hex.EncodeToString(r256[:31]) + "00\nsha1 " + h40 + "\n", raw, tbs, false},
+		{"near miss", "1", "sha256 " + hex.EncodeToString(near[:]) + "\nsha1 " + h40 + "\n", raw, tbs, false},
 	} {
 		s := Load(build(t, "mavergreen-trust "+c.format+"\n", c.deny, "", ""))
 		if s.State != Ready {
@@ -258,7 +299,7 @@ func TestLiftTBS(t *testing.T) {
 		{"inner overruns outer", seq([]byte{0x30, 0x05, 0x00}, false), nil},
 		{"indefinite", []byte{0x30, 0x80, 0x30, 0x00, 0x00, 0x00}, nil},
 		{"length near MaxInt32", []byte{0x30, 0x84, 0x7f, 0xff, 0xff, 0xfe, 0x30, 0x00}, nil},
-		{"inner length near MaxInt32", []byte{0x30, 0x0a, 0x30, 0x84, 0x7f, 0xff, 0xff, 0xfe, 0x00, 0x00}, nil},
+		{"inner length near MaxInt32", []byte{0x30, 0x08, 0x30, 0x84, 0x7f, 0xff, 0xff, 0xfe, 0x00, 0x00}, nil},
 		{"length 0xffffffff", []byte{0x30, 0x84, 0xff, 0xff, 0xff, 0xff, 0x30, 0x00}, nil},
 		{"truncated long length", []byte{0x30, 0x82, 0x01}, nil},
 	} {
@@ -275,6 +316,7 @@ func TestLiftTBS(t *testing.T) {
 }
 
 func TestCheckRawAndLeaf(t *testing.T) {
+	stubParse(t)
 	inner := seq([]byte{0x02, 0x01, 0x05}, false)
 	der := seq(append(append([]byte{}, inner...), 0x04, 0x00), false)
 	tbs := sha256.Sum256(inner)
@@ -334,6 +376,11 @@ func TestReportAndMemo(t *testing.T) {
 	}
 	if n != 1 || s.Memo(nil) != 1 {
 		t.Errorf("memo ran %d times", n)
+	}
+	if runtime.GOOS != "darwin" {
+		if s := Current(); s != Current() || s.State != Missing {
+			t.Errorf("other systems: %p %v", s, s.State)
+		}
 	}
 	cur := &Store{State: Ready}
 	restore := SetForTest(cur)

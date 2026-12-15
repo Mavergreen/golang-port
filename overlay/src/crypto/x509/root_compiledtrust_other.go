@@ -10,3 +10,6 @@ func compiledTrustPlatformRoots() (*CertPool, bool, error) { return nil, false, 
 
 // compiledTrustOwnsSystemRoots leaves every other system's fallback to upstream.
 func compiledTrustOwnsSystemRoots() bool { return false }
+
+// compiledTrustFollowSystemRoots leaves every other system's cache to upstream.
+func compiledTrustFollowSystemRoots() {}

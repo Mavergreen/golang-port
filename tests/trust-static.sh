@@ -56,9 +56,11 @@ elif [ "$minor" -eq 26 ]; then
 else
   bad "no trust-hook contract for Go 1.$minor: add one before a go1$minor line uses this check"
 fi
-# spec: PORT.md, the build chain -- Verify's veto and broken-store refusal (0010), and crypto/tls's raw-bytes deny check (0020), on every minor
-grep -q 'compiledTrustBeforeVerify' "$x509/verify.go" \
-  || bad "verify.go no longer calls compiledTrustBeforeVerify (the line's patch 0010)"
+# spec: PORT.md, the build chain -- Verify's veto and broken-store refusal (0010), and crypto/tls's raw-bytes deny check (0020), on every minor;
+#       0010 calls compiledTrustBeginVerify from golang-port 2.1.0, and a line still on 2.0.0's 0010 calls compiledTrustBeforeVerify, which the
+#       overlay keeps (PORT.md, the hook table)
+grep -qE 'compiledTrust(Begin|Before)Verify' "$x509/verify.go" \
+  || bad "verify.go no longer calls compiledTrustBeginVerify (the line's patch 0010)"
 grep -qF 'mavergreentrust.Current().CheckRaw' "$goroot/src/crypto/tls/handshake_client.go" \
   || bad "handshake_client.go no longer calls mavergreentrust.Current().CheckRaw (the line's patch 0020)"
 

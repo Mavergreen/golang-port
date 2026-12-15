@@ -2,7 +2,8 @@
 # platform: host-agnostic
 # spec: tests/trust-static.sh -- the loadSystemRoots hook is checked where the line's Go minor keeps it, and only there: root.go's
 #       `compiledTrustPlatformRoots(); handled` (patch 0016) from Go 1.27, root_darwin.go's `compiledTrustPlatformRoots()` (patch 0013)
-#       on Go 1.26; verify.go must call compiledTrustBeforeVerify (0010) and handshake_client.go mavergreentrust.Current().CheckRaw (0020).
+#       on Go 1.26; verify.go must call compiledTrustBeginVerify (0010; 2.0.0's compiledTrustBeforeVerify still passes) and
+#       handshake_client.go mavergreentrust.Current().CheckRaw (0020).
 #       On a non-darwin host the table at tests/trust-cases.pin is fetched with shipyard's fetch_pinned_source.sh and the compiled-trust
 #       tests run against it: no CompiledTrust test may skip (but the darwin-only fallback test, with its reason), TestCompiledTrustTable
 #       must pass one subtest per consumer row. Proven with tests/fixtures/line-126 and line-127, a stub go and a stub fetcher.
@@ -62,7 +63,7 @@ tree() {
   printf '%s\ntime 2026-01-01T00:00:00Z\n' "$2" > "$d/VERSION"
   printf 'package x509\n' > "$d/src/crypto/x509/root.go"
   printf 'package x509\n\tSecTrustCreateWithCertificates(certs, sslPolicy)\n' > "$d/src/crypto/x509/root_darwin.go"
-  printf 'package x509\n\tif err := compiledTrustBeforeVerify(c, &opts); err != nil {\n' > "$d/src/crypto/x509/verify.go"
+  printf 'package x509\n\tct, ctErr := compiledTrustBeginVerify(c, &opts)\n' > "$d/src/crypto/x509/verify.go"
   printf 'package tls\n\t\t\tif derr := mavergreentrust.Current().CheckRaw(asn1Data); derr != nil {\n' > "$d/src/crypto/tls/handshake_client.go"
   case "$3" in
     127) printf '\tif pool, handled, err := compiledTrustPlatformRoots(); handled {\n' >> "$d/src/crypto/x509/root.go" ;;
@@ -120,8 +121,12 @@ refuse 126 go1.27.4 127 "is Go 1.26, but the tree at"
 # spec: tests/trust-static-test.sh -- 0010's and 0020's calls are each required
 rm -rf "$t/mbr"; tree "$t/mbr/golang-go127/go" go1.27.4 127
 printf 'package x509\n' > "$t/mbr/golang-go127/go/src/crypto/x509/verify.go"
-LINE_ROOT="$here/tests/fixtures/line-127" MAVERICKS_BUILD_ROOT="$t/mbr" sh "$here/tests/trust-static.sh" > "$t/out" 2>&1 && fail "verify.go without compiledTrustBeforeVerify should fail"
-grep -qF "verify.go no longer calls compiledTrustBeforeVerify (the line's patch 0010)" "$t/out" || fail "0010 refusal: $(cat "$t/out")"
+LINE_ROOT="$here/tests/fixtures/line-127" MAVERICKS_BUILD_ROOT="$t/mbr" sh "$here/tests/trust-static.sh" > "$t/out" 2>&1 && fail "verify.go without compiledTrustBeginVerify should fail"
+grep -qF "verify.go no longer calls compiledTrustBeginVerify (the line's patch 0010)" "$t/out" || fail "0010 refusal: $(cat "$t/out")"
+rm -rf "$t/mbr"; tree "$t/mbr/golang-go127/go" go1.27.4 127
+printf 'package x509\n\tif err := compiledTrustBeforeVerify(c, &opts); err != nil {\n' > "$t/mbr/golang-go127/go/src/crypto/x509/verify.go"
+LINE_ROOT="$here/tests/fixtures/line-127" MAVERICKS_BUILD_ROOT="$t/mbr" sh "$here/tests/trust-static.sh" > "$t/out" 2>&1
+grep -qF "verify.go no longer calls" "$t/out" && fail "a 2.0.0 line's compiledTrustBeforeVerify should still pass: $(cat "$t/out")"
 rm -rf "$t/mbr"; tree "$t/mbr/golang-go127/go" go1.27.4 127
 printf 'package tls\n' > "$t/mbr/golang-go127/go/src/crypto/tls/handshake_client.go"
 LINE_ROOT="$here/tests/fixtures/line-127" MAVERICKS_BUILD_ROOT="$t/mbr" sh "$here/tests/trust-static.sh" > "$t/out" 2>&1 && fail "handshake_client.go without CheckRaw should fail"
