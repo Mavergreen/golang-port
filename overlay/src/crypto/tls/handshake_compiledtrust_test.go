@@ -409,46 +409,85 @@ func TestCompiledTrustTLSServerUnparseableNotDenied(t *testing.T) {
 	}
 }
 
-// ctTLSHandshake runs a full handshake at vers in which the client presents
-// m's leaf and i1 and checks nothing; it returns the alert the client
-// received and the server's error.
-func ctTLSHandshake(t *testing.T, m ctTLSMinted, server *Config, vers uint16) (int, error) {
-	t.Helper()
-	chain := Certificate{Certificate: [][]byte{m.leaf.Raw, m.i1.Raw}, PrivateKey: m.leafKey}
-	server.Certificates = []Certificate{chain}
-	server.MinVersion, server.MaxVersion = vers, vers
-	client := &Config{
-		Certificates:       []Certificate{chain},
-		InsecureSkipVerify: true,
-		MinVersion:         vers,
-		MaxVersion:         vers,
+// ctTLSResult is what each side of ctTLSConnect saw.
+type ctTLSResult struct {
+	clientErr, serverErr     error
+	clientAlert, serverAlert int  // the alert each side received
+	resumed                  bool // the server resumed a session
+}
+
+func ctTLSAlertOf(err error) int {
+	var a alert
+	if errors.As(err, &a) {
+		return int(a)
 	}
+	return ctTLSNoAlert
+}
+
+// ctTLSConnect runs one handshake between client and server, the client
+// reading until the server closes (so a TLS 1.3 client takes its tickets,
+// and sees an alert the server sends after the client's Finished).
+func ctTLSConnect(t *testing.T, client, server *Config) ctTLSResult {
+	t.Helper()
 	cRaw, sRaw := localPipe(t)
 	deadline := time.Now().Add(30 * time.Second)
 	cRaw.SetDeadline(deadline)
 	sRaw.SetDeadline(deadline)
-	serverErr := make(chan error, 1)
+	type serverSide struct {
+		err     error
+		resumed bool
+	}
+	done := make(chan serverSide, 1)
 	go func() {
 		s := Server(sRaw, server)
 		err := s.Handshake()
 		if err != nil {
 			io.Copy(io.Discard, sRaw)
 		}
+		resumed := s.ConnectionState().DidResume
 		s.Close()
-		serverErr <- err
+		done <- serverSide{err, resumed}
 	}()
 	c := Client(cRaw, client)
 	err := c.Handshake()
 	if err == nil {
-		_, err = c.Read(make([]byte, 1))
+		if _, err = c.Read(make([]byte, 1)); err == io.EOF {
+			err = nil
+		}
 	}
 	c.Close()
-	got := ctTLSNoAlert
-	var a alert
-	if errors.As(err, &a) {
-		got = int(a)
+	ss := <-done
+	return ctTLSResult{
+		clientErr: err, serverErr: ss.err,
+		clientAlert: ctTLSAlertOf(err), serverAlert: ctTLSAlertOf(ss.err),
+		resumed: ss.resumed,
 	}
-	return got, <-serverErr
+}
+
+// ctTLSChainCert is m's leaf and i1 with the leaf's key.
+func ctTLSChainCert(m ctTLSMinted) Certificate {
+	return Certificate{Certificate: [][]byte{m.leaf.Raw, m.i1.Raw}, PrivateKey: m.leafKey}
+}
+
+// ctTLSHandshake runs a full handshake at vers in which the client presents
+// chain (m's leaf and i1 when nil) and checks nothing; it returns the alert
+// the client received and the server's error.
+func ctTLSHandshake(t *testing.T, m ctTLSMinted, server *Config, vers uint16, chain ...[]byte) (int, error) {
+	t.Helper()
+	own := ctTLSChainCert(m)
+	server.Certificates = []Certificate{own}
+	server.MinVersion, server.MaxVersion = vers, vers
+	if chain != nil {
+		own.Certificate = chain
+	}
+	client := &Config{
+		Certificates:       []Certificate{own},
+		InsecureSkipVerify: true,
+		MinVersion:         vers,
+		MaxVersion:         vers,
+	}
+	r := ctTLSConnect(t, client, server)
+	return r.clientAlert, r.serverErr
 }
 
 var ctTLSVersions = map[string]uint16{"TLS12": VersionTLS12, "TLS13": VersionTLS13}
@@ -583,6 +622,178 @@ func TestCompiledTrustTLSServerVerifiedClientCert(t *testing.T) {
 					t.Fatal("the callback ran for a denied leaf")
 				}
 			})
+		}
+	}
+}
+
+// The unparseable check on a full handshake: the server fails denied and
+// the client receives bad_certificate.
+func TestCompiledTrustTLSServerUnparseableDeniedHandshake(t *testing.T) {
+	m := ctTLSMint(t)
+	bad := ctTLSTrailingByte(m.i1.Raw)
+	for vname, vers := range ctTLSVersions {
+		for name, d := range ctTLSUnparseableDenies(m.i1) {
+			t.Run(vname+"/"+name, func(t *testing.T) {
+				ctTLSStore(t, d.format, d.line)
+				alert, err := ctTLSHandshake(t, m, &Config{ClientAuth: RequireAnyClientCert}, vers, m.leaf.Raw, bad)
+				ctTLSWantDeniedUnparseable(t, alert, err)
+			})
+		}
+	}
+}
+
+// With a rejected ECH and no EncryptedClientHelloRejectionVerify, upstream
+// verifies with x509 even under InsecureSkipVerify, so 0020's leaf check
+// does not run: the denied leaf is refused by Verify (its error wraps the
+// UnknownAuthorityError Verify reported), before VerifyPeerCertificate.
+func TestCompiledTrustTLSECHRejectedWithoutRejectionVerifyRunsVerify(t *testing.T) {
+	leaf, i1 := ctTLSChain(t)
+	ctTLSStore(t, 1, "sha256 "+ctTLSDigest(leaf.Raw))
+	called := false
+	cfg := &Config{
+		InsecureSkipVerify:             true,
+		EncryptedClientHelloConfigList: []byte{0},
+		VerifyPeerCertificate: func([][]byte, [][]*x509.Certificate) error {
+			called = true
+			return nil
+		},
+	}
+	err := runPeerCerts(t, cfg, [][]byte{leaf.Raw, i1.Raw})
+	if !errors.Is(err, mavergreentrust.ErrDenied) {
+		t.Fatalf("err = %v; want ErrDenied", err)
+	}
+	var uae x509.UnknownAuthorityError
+	if !errors.As(err, &uae) {
+		t.Fatalf("err = %#v; want x509's denied error (wrapping UnknownAuthorityError), not 0020's leaf check", err)
+	}
+	if called {
+		t.Fatal("the callback ran for a denied leaf")
+	}
+}
+
+// ctTLSResumeFlips turn a clean store denied or broken between handshakes.
+func ctTLSResumeFlips(m ctTLSMinted) []struct {
+	name  string
+	store func(t *testing.T)
+	want  error
+} {
+	return []struct {
+		name  string
+		store func(t *testing.T)
+		want  error
+	}{
+		{"Denied", func(t *testing.T) { ctTLSStore(t, 1, "sha256 "+ctTLSDigest(m.leaf.Raw)) }, mavergreentrust.ErrDenied},
+		{"Broken", ctTLSBrokenStore, mavergreentrust.ErrStoreBroken},
+	}
+}
+
+// ctTLSResumeOnce makes client and server hold a session on a clean store,
+// and shows that a clean leaf resumes it.
+func ctTLSResumeOnce(t *testing.T, client, server *Config) {
+	t.Helper()
+	ctTLSStore(t, 2)
+	if r := ctTLSConnect(t, client, server); r.clientErr != nil || r.serverErr != nil || r.resumed {
+		t.Fatalf("first handshake: %+v; want a full handshake", r)
+	}
+	if r := ctTLSConnect(t, client, server); r.clientErr != nil || r.serverErr != nil || !r.resumed {
+		t.Fatalf("second handshake: %+v; want a resumed session", r)
+	}
+}
+
+// A pinned server does not resume a session whose client leaf is now
+// denied, or under a broken store: the full handshake fails instead.
+func TestCompiledTrustTLSServerPinnedResumption(t *testing.T) {
+	m := ctTLSMint(t)
+	var called bool
+	for vname, vers := range ctTLSVersions {
+		for cname, cfg := range ctTLSServerPinnedConfigs(&called) {
+			for _, flip := range ctTLSResumeFlips(m) {
+				t.Run(vname+"/"+cname+"/"+flip.name, func(t *testing.T) {
+					server := cfg()
+					server.Certificates = []Certificate{ctTLSChainCert(m)}
+					server.MinVersion, server.MaxVersion = vers, vers
+					client := &Config{
+						Certificates:       []Certificate{ctTLSChainCert(m)},
+						InsecureSkipVerify: true,
+						ClientSessionCache: NewLRUClientSessionCache(4),
+						MinVersion:         vers,
+						MaxVersion:         vers,
+					}
+					ctTLSResumeOnce(t, client, server)
+					flip.store(t)
+					called = false
+					r := ctTLSConnect(t, client, server)
+					if r.resumed {
+						t.Fatal("the session resumed")
+					}
+					if !errors.Is(r.serverErr, flip.want) {
+						t.Fatalf("server err = %v; want %v", r.serverErr, flip.want)
+					}
+					if r.clientAlert != int(alertBadCertificate) {
+						t.Fatalf("client got alert %d; want bad_certificate (%d)", r.clientAlert, alertBadCertificate)
+					}
+					if called {
+						t.Fatal("the callback ran")
+					}
+				})
+			}
+		}
+	}
+}
+
+// A pinned client does not resume a session whose server leaf is now
+// denied, or under a broken store: the full handshake fails instead.
+func TestCompiledTrustTLSClientPinnedResumption(t *testing.T) {
+	m := ctTLSMint(t)
+	var called bool
+	pins := map[string]func(*Config){
+		"VerifyPeerCertificate": func(c *Config) {
+			c.VerifyPeerCertificate = func([][]byte, [][]*x509.Certificate) error {
+				called = true
+				return nil
+			}
+		},
+		"VerifyConnection": func(c *Config) {
+			c.VerifyConnection = func(ConnectionState) error {
+				called = true
+				return nil
+			}
+		},
+	}
+	for vname, vers := range ctTLSVersions {
+		for pname, pin := range pins {
+			for _, flip := range ctTLSResumeFlips(m) {
+				t.Run(vname+"/"+pname+"/"+flip.name, func(t *testing.T) {
+					server := &Config{
+						Certificates: []Certificate{ctTLSChainCert(m)},
+						MinVersion:   vers,
+						MaxVersion:   vers,
+					}
+					client := &Config{
+						InsecureSkipVerify: true,
+						ClientSessionCache: NewLRUClientSessionCache(4),
+						MinVersion:         vers,
+						MaxVersion:         vers,
+					}
+					pin(client)
+					ctTLSResumeOnce(t, client, server)
+					flip.store(t)
+					called = false
+					r := ctTLSConnect(t, client, server)
+					if r.resumed {
+						t.Fatal("the session resumed")
+					}
+					if !errors.Is(r.clientErr, flip.want) {
+						t.Fatalf("client err = %v; want %v", r.clientErr, flip.want)
+					}
+					if r.serverAlert != int(alertBadCertificate) {
+						t.Fatalf("server got alert %d; want bad_certificate (%d)", r.serverAlert, alertBadCertificate)
+					}
+					if called {
+						t.Fatal("the callback ran")
+					}
+				})
+			}
 		}
 	}
 }

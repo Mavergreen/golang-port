@@ -33,8 +33,10 @@ change only through a trust-policy brainstorm, never inside a port.
    resolved once per process). A verification that begins with ca-certs missing keeps upstream's roots (the `systemPool`
    marker or a fallback pool, as cached then) to its end, even if ca-certs appears meanwhile. A pool from `SystemCertPool`
    taken while ca-certs was missing carries the marker; once a store is ready, verifying with it uses the pool's own
-   certificates plus the store's anchors, never Apple's verifier, so deny applies. TLS session resumption does not verify
-   again, so a resumed session is not re-checked against a newer build's `deny`. `format` (first line `mavergreen-trust 1` or `mavergreen-trust 2`), `deny`,
+   certificates plus the store's anchors, never Apple's verifier, so deny applies. A TLS session is checked against the
+   build current when it would resume: a verified session through upstream's `anyValidVerifiedChain`, which on darwin runs
+   `Verify` on the whole chain (so deny and a broken store apply), and a pinned one through 0020's leaf check (invariant 6);
+   either way a failing session is not resumed, and the full handshake fails. `format` (first line `mavergreen-trust 1` or `mavergreen-trust 2`), `deny`,
    `keychain-anchors.pem` and `bundle-anchors.pem`, in that order.
    The anchors are darwin's system roots, verified by Go's own verifier. *Why:* one trust decision for the whole family,
    compiled from the keychains and Mozilla's list by ca-certs, instead of each consumer reading the keychains its own way
@@ -78,7 +80,8 @@ change only through a trust-policy brainstorm, never inside a port.
    broken-store failure, except that an unparseable certificate the store denies fails denied (upstream fails it on the parse
    error anyway). A server that verifies client certificates (`VerifyClientCertIfGiven`, `RequireAndVerifyClientCert`) gets
    x509's veto through `Verify`. x509 callers holding unparseable bytes get Go's parse error; the deny reason is reported on
-   crypto/tls's path. *Why:* the contract's rows send unparseable and pinned leaves, a pin is a verification on either side
+   crypto/tls's path. A pinned session whose leaf is now denied, or whose store is now broken, is not resumed (on either side):
+   the full handshake runs instead and fails. *Why:* the contract's rows send unparseable and pinned leaves, a pin is a verification on either side
    (rule 5), and only crypto/tls holds their bytes. *Reconsider:* when upstream reshapes `verifyServerCertificate` or
    `processCertsFromClient`.
 7. **Go has no DANE.** The README's DANE-EE check is not applicable; the pinned-key check is
@@ -252,9 +255,13 @@ each with a `bad_certificate` alert. On the client that is `InsecureSkipVerify` 
 `VerifyClientCertIfGiven` with `VerifyPeerCertificate` or `VerifyConnection` (which runs after `processCertsFromClient`).
 Plain `InsecureSkipVerify`, or a server with neither callback that does not verify, is upstream, unchecked, except that the
 unparseable-certificate deny reason applies there too (upstream fails that handshake on the parse error anyway; a denied one
-fails denied). A handshake reads one ca-certs build: each check calls `Current` once, and on each side the two checks and
-x509's `Verify` exclude one another. Resumption is not re-checked against a newer build (invariant 1): the full handshake
-checked those certificates. *Why:* invariant 6 — x509's veto (0010) never sees bytes it cannot parse, nor a pinned
+fails denied). Resumption (from golang-port 2.1.0): a pinned session (the client's `InsecureSkipVerify` with either callback,
+in `loadSession`, which also drops the cached session; the server's condition above, for a session carrying client
+certificates, in TLS 1.2's `checkForResumption` and TLS 1.3's PSK loop) is not resumed when `CheckLeaf` now fails on its
+leaf, so the full handshake that follows fails denied or store-broken. A verified session is re-checked by upstream's
+`anyValidVerifiedChain` (invariant 1). Each decision reads one ca-certs build: each check calls `Current` once, and on each
+side the checks and x509's `Verify` exclude one another; a declined resumption and the full handshake after it are separate
+decisions. *Why:* invariant 6 — x509's veto (0010) never sees bytes it cannot parse, nor a pinned
 connection that skips `Verify`. Its number is the line's; the port's own 0020-cmd-go-goroot-relative-cc.patch is a
 different patch (the port's patches are applied after the line's). *Reconsider:* when upstream reshapes
 `verifyServerCertificate` or `processCertsFromClient`.
@@ -363,7 +370,9 @@ a broken store failing a pinned connection, a denied intermediate ignored under 
 upstream, each failure's alert checked. `TestCompiledTrustTLSServer*`, on the server, through full TLS 1.2 and 1.3
 handshakes: unparseable client certificates denied and not denied, `RequestClientCert` and `RequireAnyClientCert` with each
 callback (denied leaf by sha256, sha1 and TBS, broken store, denied intermediate ignored), no callback staying upstream, and
-the verifying modes keeping x509's veto. *Why:* invariant 6. *Reconsider:* as 0020.
+the verifying modes keeping x509's veto; an unparseable denied client certificate on a full handshake. Resumption on both
+sides and both versions: a clean leaf resumes, and after the store turns denied or broken the session is not resumed and
+the handshake fails. A rejected ECH without `EncryptedClientHelloRejectionVerify` is left to x509's `Verify`. *Why:* invariant 6. *Reconsider:* as 0020.
 
 ## Build chain
 
