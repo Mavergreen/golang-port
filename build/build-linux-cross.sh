@@ -32,7 +32,7 @@ export GOOS GOARCH CGO_ENABLED
 unset GOOS GOARCH CGO_ENABLED
 
 # spec: PORT.md, the build chain -- staged first where its pkg would put it, so shipyard's stage_product.sh renders the manifest as it does for
-#       every pkg; the archive then holds it under opt/mavergreen/go1NN-cross, the one prefix shipyard's product-tar.py accepts.
+#       every pkg; the archive then holds it under opt/mavergreen/go1NN-cross, the one prefix shipyard's product-tar.sh accepts.
 stage="$WORK/staging-linux"
 pstage="$WORK/staging-linux-pkg"
 dest="$pstage$CROSS_PREFIX"
@@ -65,7 +65,7 @@ archive="$out/$root-$PKG_VERSION-linux-x86_64.tar.gz"
 sh "$SHIPYARD_SCRIPTS/build-info.sh" "$dest/build-info-linux-cross.txt" \
   variant=linux-cross host=linux-x86_64 root="$root" prefix="$CROSS_PREFIX" \
   go_version="$GO_VERSION" go_line="$GO_LINE" pkg_version="$PKG_VERSION" port_version="$(tr -d '[:space:]' < "$PORT_DIR/UPSTREAM_VERSION")" \
-  recaulk_version="$RECAULK_VERSION" ca_sha256="$CA_SHA256" clang22_version="$CLANG22_VERSION" \
+  recaulk_version="$RECAULK_VERSION" clang22_version="$CLANG22_VERSION" \
   $(sed -n 's/^\([a-z0-9_]*\)=\(.*\)$/built_\1=\2/p' "$WORK/cc/versions")
 cp "$dest/build-info-linux-cross.txt" "$out/build-info-linux-cross.txt"
 

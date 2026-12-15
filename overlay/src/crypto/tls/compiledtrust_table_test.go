@@ -18,7 +18,7 @@ import (
 	"testing"
 )
 
-var trustCasesDir = flag.String("trustcases", "", "ca-certs' tests/trust-cases directory; unset skips the consumer table")
+var trustCasesDir = flag.String("trustcases", "", "ca-certs' trust-cases/ directory; unset skips the consumer table")
 
 // ctCase is one parsed consumer/*/case file.
 type ctCase struct {
@@ -35,6 +35,7 @@ func parseCTCase(path string) (*ctCase, error) {
 		return nil, errors.New("carriage return in case file")
 	}
 	c := &ctCase{}
+	seen := map[string]bool{}
 	for _, line := range strings.Split(string(b), "\n") {
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
@@ -43,6 +44,13 @@ func parseCTCase(path string) (*ctCase, error) {
 		if !ok {
 			return nil, fmt.Errorf("malformed line %q", line)
 		}
+		if len(seen) == 0 && k != "desc" {
+			return nil, fmt.Errorf("first key is %q, not desc", k)
+		}
+		if seen[k] {
+			return nil, fmt.Errorf("key %q repeated", k)
+		}
+		seen[k] = true
 		switch k {
 		case "desc":
 		case "expect":
@@ -59,6 +67,9 @@ func parseCTCase(path string) (*ctCase, error) {
 		default:
 			return nil, fmt.Errorf("unknown key %q", k)
 		}
+	}
+	if len(seen) == 0 {
+		return nil, errors.New("no keys")
 	}
 	switch c.expect {
 	case "accept":
@@ -130,16 +141,67 @@ func captureStderr(t *testing.T) *bytes.Buffer {
 	return &buf
 }
 
-func ctVerdict(err error) string {
+// ctVerdict is the table's name for the client's result, and false for an
+// error the table has no name for: untrusted is only a
+// CertificateVerificationError wrapping x509.UnknownAuthorityError.
+func ctVerdict(err error) (string, bool) {
 	switch {
 	case err == nil:
-		return "accept"
+		return "accept", true
 	case errors.Is(err, mavergreentrust.ErrStoreBroken):
-		return "store-broken"
+		return "store-broken", true
 	case errors.Is(err, mavergreentrust.ErrDenied):
-		return "denied"
+		return "denied", true
 	}
-	return "untrusted"
+	var cve *CertificateVerificationError
+	var uae x509.UnknownAuthorityError
+	if errors.As(err, &cve) && errors.As(cve.Err, &uae) {
+		return "untrusted", true
+	}
+	return "", false
+}
+
+func TestCompiledTrustTableVerdicts(t *testing.T) {
+	uae := x509.UnknownAuthorityError{}
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"nil", nil, "accept"},
+		{"broken", &CertificateVerificationError{Err: &mavergreentrust.Error{Reason: mavergreentrust.ErrStoreBroken, Err: uae}}, "store-broken"},
+		{"denied", &CertificateVerificationError{Err: &mavergreentrust.Error{Reason: mavergreentrust.ErrDenied, Err: uae}}, "denied"},
+		{"unknown authority", &CertificateVerificationError{Err: uae}, "untrusted"},
+		{"expired", &CertificateVerificationError{Err: x509.CertificateInvalidError{Reason: x509.Expired}}, ""},
+		{"bare unknown authority", uae, ""},
+		{"parse error", errors.New("tls: failed to parse certificate from server: x509: malformed certificate"), ""},
+	} {
+		got, ok := ctVerdict(tc.err)
+		if got != tc.want || ok != (tc.want != "") {
+			t.Errorf("%s: ctVerdict = %q, %v; want %q", tc.name, got, ok, tc.want)
+		}
+	}
+}
+
+func TestCompiledTrustCaseParser(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, wantErr string
+	}{
+		{"good", "# a row\ndesc=d\nexpect=refuse\nreason=denied\nexpect-stderr=empty\n", ""},
+		{"desc not first", "expect=accept\ndesc=d\nexpect-stderr=empty\n", "not desc"},
+		{"repeated key", "desc=d\nexpect=accept\nexpect=accept\nexpect-stderr=empty\n", "repeated"},
+		{"repeated desc", "desc=d\ndesc=e\nexpect=accept\nexpect-stderr=empty\n", "repeated"},
+		{"empty", "# nothing\n", "no keys"},
+	} {
+		path := filepath.Join(t.TempDir(), "case")
+		if err := os.WriteFile(path, []byte(tc.body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_, err := parseCTCase(path)
+		if tc.wantErr == "" && err != nil || tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+			t.Errorf("%s: parseCTCase = %v; want %q", tc.name, err, tc.wantErr)
+		}
+	}
 }
 
 func TestCompiledTrustTable(t *testing.T) {
@@ -190,8 +252,10 @@ func TestCompiledTrustTable(t *testing.T) {
 			if want == "refuse" {
 				want = c.reason
 			}
-			if got := ctVerdict(err); got != want {
-				t.Errorf("verdict = %s (err %v); want %s", got, err, want)
+			if got, ok := ctVerdict(err); !ok {
+				t.Errorf("row %s: err %v (%T) is no verdict of the table's (want %s): not denied, not store-broken, not a CertificateVerificationError wrapping x509.UnknownAuthorityError", filepath.Base(row), err, err, want)
+			} else if got != want {
+				t.Errorf("row %s: verdict = %s (err %v); want %s", filepath.Base(row), got, err, want)
 			}
 			if c.expectStderr == "empty" {
 				if stderr.Len() != 0 {
@@ -237,6 +301,26 @@ func TestCompiledTrustDANEAndPinLeaf(t *testing.T) {
 	}
 	if called {
 		t.Error("the pinning callback ran for a denied leaf")
+	}
+
+	// The positive control: 041's store with its deny emptied accepts the
+	// same pinned leaf, and the callback runs.
+	clean := filepath.Join(t.TempDir(), "outputs")
+	if err := os.Mkdir(clean, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	copyCTDir(t, filepath.Join(row, "outputs"), clean)
+	if err := os.WriteFile(filepath.Join(clean, "deny"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cs := mavergreentrust.Load(clean)
+	if cs.State != mavergreentrust.Ready {
+		t.Fatalf("041's store with an empty deny is not ready: %+v", cs)
+	}
+	t.Cleanup(mavergreentrust.SetForTest(cs))
+	called = false
+	if err := runPeerCerts(t, cfg, leaf); err != nil || !called {
+		t.Errorf("clean store: err = %v, callback ran %v; want nil and the callback run", err, called)
 	}
 	if stderr.Len() != 0 {
 		t.Errorf("stderr = %q; want empty", stderr.String())

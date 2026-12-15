@@ -44,11 +44,9 @@ fi
 [ -x "$src$prefix/bin/go" ] || die "no $src$prefix/bin/go -- run build-$variant.sh first"
 [ -x "$src$prefix/bin/$wrapper" ] || die "no $wrapper in $src$prefix/bin -- run build-$variant.sh first"
 [ -f "$WORK/cc/versions" ] || die "no $WORK/cc/versions -- c-toolchain.sh (run by build-$variant.sh) writes it"
-if [ "$variant" = native ]; then
-  [ -f "$src$prefix/etc/openssl/certs/ca-certificates.crt" ] || die "the CA bundle is not staged -- run build-native.sh first"
-else
-  [ -L "$src$prefix/SDKs" ] || die "no SDKs link in $src$prefix -- run build-cross.sh first"
-fi
+# spec: PORT.md, not carried here -- no CA bundle ships since golang-port 3.0.0: Go programs read ca-certs' compiled trust.
+[ ! -e "$src$prefix/etc/openssl" ] || die "$src$prefix/etc/openssl is staged, but golang-port ships no CA bundle -- run build-$variant.sh again"
+[ "$variant" = native ] || [ -L "$src$prefix/SDKs" ] || die "no SDKs link in $src$prefix -- run build-cross.sh first"
 
 # spec: PORT.md, the build chain -- the archive's arch is what the toolchain's own executables are, read from their Mach-O headers (bin/ and
 #       pkg/tool/), never assumed from the variant: x86_64 or arm64, and exactly one of them. src/ holds other arches' Mach-O testdata.
@@ -152,7 +150,7 @@ sh "$SHIPYARD_SCRIPTS/check-standalone-archive.sh" --plist "$root$prefix/mavergr
 sh "$SHIPYARD_SCRIPTS/build-info.sh" "$out/build-info-$variant.txt" \
   variant="$variant" arch="$arch" prefix="$prefix" \
   go_version="$GO_VERSION" go_line="$GO_LINE" pkg_version="$PKG_VERSION" port_version="$(tr -d '[:space:]' < "$PORT_DIR/UPSTREAM_VERSION")" \
-  recaulk_version="$RECAULK_VERSION" ca_sha256="$CA_SHA256" clang22_version="$CLANG22_VERSION" \
+  recaulk_version="$RECAULK_VERSION" clang22_version="$CLANG22_VERSION" \
   $(sed -n 's/^\([a-z0-9_]*\)=\(.*\)$/built_\1=\2/p' "$WORK/cc/versions")
 echo "$archive"
 echo "$pkg"

@@ -6,4 +6,4 @@
 package mavergreentrust
 
 // Other systems are inert and silent.
-func current() *Store { return &Store{State: Missing} }
+func current() *Store { return missing }

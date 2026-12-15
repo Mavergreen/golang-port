@@ -14,12 +14,15 @@ import (
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"math/big"
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/metrics"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -273,7 +276,7 @@ func TestCompiledTrustDeniedBeatsHostname(t *testing.T) {
 func TestDenyProbeNeverAccepts(t *testing.T) {
 	p := ctMint(t)
 	// r1 is not an anchor; the deny entry is for a cert no path reaches.
-	ctStore(t, 1, []string{"sha256 " + ctSha256(p.r2.Raw)}, p.r2)
+	s := ctStore(t, 1, []string{"sha256 " + ctSha256(p.r2.Raw)}, p.r2)
 	opts := ctOpts("trust-case.test", p.i1)
 	chains, err := p.leaf.Verify(opts)
 	if err == nil || chains != nil {
@@ -289,10 +292,10 @@ func TestDenyProbeNeverAccepts(t *testing.T) {
 
 	orig := errors.New("original failure")
 	opts.Roots = ctPool(p.r2)
-	if got := compiledTrustAfterVerify(p.leaf, &opts, orig); got != orig {
+	if got := compiledTrustAfterVerifyIn(s, p.leaf, &opts, orig); got != orig {
 		t.Fatalf("compiledTrustAfterVerify = %v, want the original error unchanged", got)
 	}
-	if got := compiledTrustAfterVerify(p.leaf, &opts, nil); got != nil {
+	if got := compiledTrustAfterVerifyIn(s, p.leaf, &opts, nil); got != nil {
 		t.Fatalf("compiledTrustAfterVerify(nil) = %v, want nil", got)
 	}
 }
@@ -335,10 +338,9 @@ func TestDenyProbeTerminatesOnCycle(t *testing.T) {
 
 	run := func(s *mavergreentrust.Store, inter ...*Certificate) bool {
 		t.Helper()
-		defer mavergreentrust.SetForTest(s)()
 		opts := ctOpts("cycle.test", inter...)
 		done := make(chan bool, 1)
-		go func() { done <- compiledTrustDenyProbe(leaf, &opts) }()
+		go func() { done <- compiledTrustDenyProbe(s, leaf, &opts) }()
 		select {
 		case hit := <-done:
 			return hit
@@ -369,6 +371,33 @@ func TestDenyProbeTerminatesOnCycle(t *testing.T) {
 	far := ctStore(t, 1, []string{"sha256 " + ctSha256(deep[19].Raw)})
 	if run(far, deep...) {
 		t.Error("probe went past the depth cap to depth 20")
+	}
+}
+
+// The probe looks at issuers up to compiledTrustProbeDepth steps above the
+// leaf and no further: a deny there is found, one step beyond it is not.
+func TestDenyProbeDepthCap(t *testing.T) {
+	kleaf := ctNewKey(t, "depth.test", false)
+	ktop := ctNewKey(t, "Depth 0", true)
+	leaf := ctIssue(t, kleaf, ktop, nil)
+	// chain[i] is i+1 steps above the leaf: chain[0] issued the leaf.
+	var chain []*Certificate
+	prev := ktop
+	for i := 0; i < compiledTrustProbeDepth+2; i++ {
+		k := ctNewKey(t, "Depth "+strconv.Itoa(i+1), true)
+		chain = append(chain, ctIssue(t, prev, k, nil))
+		prev = k
+	}
+	probe := func(deny *Certificate) bool {
+		s := ctStore(t, 1, []string{"sha256 " + ctSha256(deny.Raw)})
+		opts := ctOpts("depth.test", chain...)
+		return compiledTrustDenyProbe(s, leaf, &opts)
+	}
+	if !probe(chain[compiledTrustProbeDepth-1]) {
+		t.Errorf("probe missed a denied cert %d steps above the leaf (the cap)", compiledTrustProbeDepth)
+	}
+	if probe(chain[compiledTrustProbeDepth]) {
+		t.Errorf("probe found a denied cert %d steps above the leaf, past the cap of %d", compiledTrustProbeDepth+1, compiledTrustProbeDepth)
 	}
 }
 
@@ -427,6 +456,191 @@ func TestCompiledTrustPlatformRoots(t *testing.T) {
 	}
 }
 
+// SystemCertPool hands out a copy on a ready store: a caller that adds to it
+// changes neither the next call's pool nor the store's own anchor pool.
+func TestCompiledTrustSystemCertPoolIsACopy(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("the store serves the system roots only on darwin")
+	}
+	ctResetSystemRoots(t)
+	p := ctMint(t)
+	s := ctStore(t, 1, nil, p.r1)
+	mine, err := SystemCertPool()
+	if err != nil || mine == compiledTrustPool(s) {
+		t.Fatalf("SystemCertPool = %p, %v; want a copy of the store's pool %p", mine, err, compiledTrustPool(s))
+	}
+	mine.AddCert(p.r2)
+	next, err := SystemCertPool()
+	if err != nil || next == mine || next.contains(p.r2) || next.len() != 1 {
+		t.Fatalf("after adding to one copy, SystemCertPool = %v, %v; want the store's anchor alone", next, err)
+	}
+	if compiledTrustPool(s).contains(p.r2) {
+		t.Fatal("adding to SystemCertPool's result changed the store's anchor pool")
+	}
+}
+
+// One verification reads one store: the hooks after compiledTrustBeginVerify
+// use the store it returned, even when Current has moved to another build.
+func TestCompiledTrustVerifyKeepsItsStore(t *testing.T) {
+	p := ctMint(t)
+	clean := ctStore(t, 1, nil, p.r1)
+	opts := ctOpts("trust-case.test", p.i1)
+	s, err := compiledTrustBeginVerify(p.leaf, &opts)
+	if s != clean || err != nil || opts.Roots != compiledTrustPool(clean) {
+		t.Fatalf("compiledTrustBeginVerify = %p, %v; want the current store %p and its pool", s, err, clean)
+	}
+	ctStore(t, 1, []string{"sha256 " + ctSha256(p.i1.Raw)}, p.r1)
+
+	chains := [][]*Certificate{{p.leaf, p.i1, p.r1}}
+	if got, err := compiledTrustFilterDeniedIn(s, p.leaf, chains); err != nil || len(got) != 1 {
+		t.Fatalf("compiledTrustFilterDenied = %v, %v; want the chain the starting build allows", got, err)
+	}
+	orig := errors.New("original failure")
+	if got := compiledTrustAfterVerifyIn(s, p.leaf, &opts, orig); got != orig {
+		t.Fatalf("compiledTrustAfterVerify = %v; want the original error: the starting build denies nothing", got)
+	}
+	if !compiledTrustDenyProbe(mavergreentrust.Current(), p.leaf, &opts) {
+		t.Fatal("the new build denies i1, but its probe did not find it")
+	}
+
+	// A 2.0.0 line's hooks still compile and look the store up themselves.
+	if err := compiledTrustBeforeVerify(p.leaf, &opts); err != nil {
+		t.Fatalf("compiledTrustBeforeVerify: %v", err)
+	}
+	if _, err := compiledTrustFilterDenied(p.leaf, chains); !errors.Is(err, mavergreentrust.ErrDenied) {
+		t.Fatalf("compiledTrustFilterDenied = %v; want the current build's deny", err)
+	}
+	if err := compiledTrustAfterVerify(p.leaf, &opts, orig); !errors.Is(err, mavergreentrust.ErrDenied) {
+		t.Fatalf("compiledTrustAfterVerify = %v; want the current build's deny", err)
+	}
+}
+
+// A process follows ca-certs to a new build: SystemCertPool serves the build
+// current when it is called, not the one the system roots first loaded from.
+func TestCompiledTrustSystemCertPoolFollowsStore(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("the store serves the system roots only on darwin")
+	}
+	ctResetSystemRoots(t)
+	p := ctMint(t)
+	want := func(t *testing.T, step string, in, out *Certificate) {
+		t.Helper()
+		pool, err := SystemCertPool()
+		if err != nil || pool.len() != 1 || !pool.contains(in) || pool.contains(out) {
+			t.Fatalf("%s: SystemCertPool = %v, %v; want only the current build's anchor", step, pool, err)
+		}
+	}
+	ctStore(t, 1, nil, p.r1)
+	want(t, "first build", p.r1, p.r2)
+	ctStore(t, 1, nil, p.r2)
+	want(t, "second build", p.r2, p.r1)
+
+	t.Cleanup(mavergreentrust.SetForTest(&mavergreentrust.Store{State: mavergreentrust.Broken, BrokenPath: "/broken/deny"}))
+	if pool, err := SystemCertPool(); pool != nil || !errors.Is(err, mavergreentrust.ErrStoreBroken) {
+		t.Fatalf("broken: SystemCertPool = %v, %v; want ErrStoreBroken", pool, err)
+	}
+	ctStore(t, 1, nil, p.r1)
+	want(t, "repaired", p.r1, p.r2)
+
+	t.Cleanup(mavergreentrust.SetForTest(&mavergreentrust.Store{State: mavergreentrust.Missing}))
+	if pool := systemRootsPool(); pool == nil || !pool.systemPool {
+		t.Fatalf("missing: systemRootsPool = %v; want upstream's systemPool marker", pool)
+	}
+
+	one, two := ctStore(t, 1, nil, p.r1), ctStore(t, 1, nil, p.r2)
+	var stop atomic.Bool
+	var wg sync.WaitGroup
+	bad := make(chan string, 4)
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for !stop.Load() {
+				pool, err := SystemCertPool()
+				if err != nil || pool.len() != 1 {
+					bad <- fmt.Sprint(pool, err)
+					return
+				}
+			}
+		}()
+	}
+	for i := range 200 {
+		mavergreentrust.SetForTest([]*mavergreentrust.Store{one, two}[i%2])
+	}
+	stop.Store(true)
+	wg.Wait()
+	close(bad)
+	for b := range bad {
+		t.Errorf("concurrent SystemCertPool: %s; want one build's anchor", b)
+	}
+}
+
+// A verification that begins while ca-certs is missing stays on upstream's
+// roots to the end, even when ca-certs becomes ready before it reads them.
+func TestCompiledTrustMissingVerificationKeepsItsRoots(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("the store serves the system roots only on darwin")
+	}
+	ctResetSystemRoots(t)
+	p := ctMint(t)
+	missing := &mavergreentrust.Store{State: mavergreentrust.Missing}
+	t.Cleanup(mavergreentrust.SetForTest(missing))
+	opts := ctOpts("trust-case.test", p.i1)
+	s, err := compiledTrustBeginVerify(p.leaf, &opts)
+	if s != missing || err != nil || opts.Roots == nil || !opts.Roots.systemPool {
+		t.Fatalf("missing: %p, %v, Roots %v; want upstream's systemPool marker as the roots", s, err, opts.Roots)
+	}
+	roots := opts.Roots
+	ctStore(t, 1, nil, p.r1)
+	if pool := systemRootsPool(); pool == nil || pool.systemPool {
+		t.Fatalf("ready: systemRootsPool = %v; want the store's anchors", pool)
+	}
+	if opts.Roots != roots || !roots.systemPool {
+		t.Fatal("the verification that began missing lost its roots")
+	}
+}
+
+// The missing path reads the shared system roots but never writes them, so a
+// verification that saw ca-certs missing cannot undo a newer store's roots.
+func TestCompiledTrustMissingRootsNeverWritesCache(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("the store serves the system roots only on darwin")
+	}
+	ctResetSystemRoots(t)
+	p := ctMint(t)
+	ready := ctStore(t, 1, nil, p.r1)
+	if pool := systemRootsPool(); pool != compiledTrustPool(ready) {
+		t.Fatalf("ready: systemRootsPool = %v", pool)
+	}
+	opts := ctOpts("trust-case.test", p.i1)
+	compiledTrustMissingRoots(&mavergreentrust.Store{State: mavergreentrust.Missing}, &opts)
+	if opts.Roots == nil || !opts.Roots.systemPool {
+		t.Fatalf("missing over a store's cache: Roots %v; want upstream's systemPool marker", opts.Roots)
+	}
+	systemRootsMu.RLock()
+	cached, from := systemRoots, compiledTrustRootsSource()
+	systemRootsMu.RUnlock()
+	if cached != compiledTrustPool(ready) || from != ready {
+		t.Fatal("the missing path wrote the shared system roots")
+	}
+}
+
+// The store the first load used counts as the cache's source, so the first
+// follow after a change replaces it.
+func TestCompiledTrustFirstLoadIsRecorded(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("the store serves the system roots only on darwin")
+	}
+	ctResetSystemRoots(t)
+	p := ctMint(t)
+	ctStore(t, 1, nil, p.r1)
+	once.Do(initSystemRoots)
+	t.Cleanup(mavergreentrust.SetForTest(&mavergreentrust.Store{State: mavergreentrust.Missing}))
+	if pool := systemRootsPool(); pool == nil || !pool.systemPool {
+		t.Fatalf("missing after a ready first load: systemRootsPool = %v; want upstream's systemPool marker", pool)
+	}
+}
+
 func TestCompiledTrustPoolMemoized(t *testing.T) {
 	p := ctMint(t)
 	s := ctStore(t, 1, nil, p.r1, p.r2)
@@ -445,6 +659,8 @@ func ctResetSystemRoots(t *testing.T) {
 		defer systemRootsMu.Unlock()
 		once = sync.Once{}
 		systemRoots, systemRootsErr = nil, nil
+		compiledTrustRootsStore = nil
+		compiledTrustLoadedStore.Store(nil)
 		fallbacksSet, useFallbackRoots = false, false
 	}
 	reset()
@@ -459,6 +675,18 @@ func TestCompiledTrustFallbackDoesNotDisplaceStore(t *testing.T) {
 		t.Skip("the store serves the system roots only on darwin")
 	}
 	p := ctMint(t)
+	// A store that keeps the system roots is no non-default behaviour, so
+	// x509usefallbackroots is not counted (root_compiledtrust_darwin.go).
+	fallbackEvents := func(t *testing.T) uint64 {
+		t.Helper()
+		m := []metrics.Sample{{Name: "/godebug/non-default-behavior/x509usefallbackroots:events"}}
+		metrics.Read(m)
+		if m[0].Value.Kind() != metrics.KindUint64 {
+			t.Fatalf("%s is not a counter", m[0].Name)
+		}
+		return m[0].Value.Uint64()
+	}
+	before := fallbackEvents(t)
 	fallback := func() *CertPool { return ctPool(p.r2) }
 	wantOnlyR1 := func(t *testing.T) {
 		t.Helper()
@@ -511,14 +739,21 @@ func TestCompiledTrustFallbackDoesNotDisplaceStore(t *testing.T) {
 			}
 		})
 	}
+	if after := fallbackEvents(t); after != before {
+		t.Errorf("x509usefallbackroots counted %d non-default events with the store in charge; want none", after-before)
+	}
 	t.Run("missing, forced: upstream", func(t *testing.T) {
 		ctResetSystemRoots(t)
 		t.Cleanup(mavergreentrust.SetForTest(&mavergreentrust.Store{State: mavergreentrust.Missing}))
 		t.Setenv("GODEBUG", "x509usefallbackroots=1")
 		fb := fallback()
+		was := fallbackEvents(t)
 		SetFallbackRoots(fb)
 		if systemRootsPool() != fb {
 			t.Fatal("a missing store must leave upstream's fallback in charge")
+		}
+		if fallbackEvents(t) == was {
+			t.Error("upstream's fallback over Apple's verifier counted no x509usefallbackroots event")
 		}
 	})
 }

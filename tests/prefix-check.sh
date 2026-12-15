@@ -19,18 +19,15 @@ else
 fi
 for fx in $lines; do
   n=$((n + 1))
-  out="$(LINE_ROOT="$fx" sh -c '. "$PORT_DIR/build/env.sh" && printf "%s\n%s\n%s\n%s\n" "$GO_LINE" "$PREFIX" "$CROSS_PREFIX" "$CA_DIR"')" \
+  out="$(LINE_ROOT="$fx" sh -c '. "$PORT_DIR/build/env.sh" && printf "%s\n%s\n%s\n" "$GO_LINE" "$PREFIX" "$CROSS_PREFIX"')" \
     || { echo "FAIL: env.sh does not source for $fx"; fail=1; continue; }
   line="$(printf '%s\n' "$out" | sed -n 1p)"
   prefix="$(printf '%s\n' "$out" | sed -n 2p)"
   cross="$(printf '%s\n' "$out" | sed -n 3p)"
-  ca="$(printf '%s\n' "$out" | sed -n 4p)"
   [ "$prefix" = "/usr/local/mavergreen/go$line" ] \
     || { echo "FAIL: line $line: PREFIX is '$prefix', expected the product tree /usr/local/mavergreen/go$line"; fail=1; }
   [ "$cross" = "/usr/local/mavergreen/go$line-cross" ] \
     || { echo "FAIL: line $line: CROSS_PREFIX is '$cross', expected /usr/local/mavergreen/go$line-cross"; fail=1; }
-  [ "$ca" = "/usr/local/mavergreen/go$line/etc/openssl" ] \
-    || { echo "FAIL: line $line: CA_DIR is the pkg's shipped bundle directory (unused by Go's trust since 2.0.0, retired in a queued follow-up), so it must still be inside the native tree: got '$ca'"; fail=1; }
 done
 [ "$n" -gt 0 ] || { echo "FAIL: no tests/fixtures/line-* to derive prefixes from"; exit 1; }
 

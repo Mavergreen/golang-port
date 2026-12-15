@@ -3,8 +3,8 @@
 # spec: PORT.md, the build chain -- the go1NN-cross linux-x86_64 archive (build/build-linux-cross.sh). A maintainer-supplied archive is
 #       checked; the tests need one, so without it this skips (77), as every test that needs a built product does.
 #       usage: LINUX_CROSS_TARBALL=<archive> [LINUX_CROSS_TARBALL_B=<second build of the same inputs>] sh tests/linux-cross-test.sh
-#       With python3 and shipyard's scripts (SHIPYARD_SCRIPTS), it installs the archive through product-tar.py, install@v1's own
-#       unpacker. Where a Linux x86_64 host has clang22 at $MAVERGREEN_CLANG22 (default /usr/local/mavergreen/clang22) and sdk10-9, it
+#       With shipyard's scripts (SHIPYARD_SCRIPTS, shipyard v1.0.1130 or later), it installs the archive through product-tar.sh,
+#       install@v1's own unpacker. Where a Linux x86_64 host has clang22 at $MAVERGREEN_CLANG22 (default /usr/local/mavergreen/clang22) and sdk10-9, it
 #       also builds tests/fixtures/hello with the installed tree; elsewhere that part skips and says so.
 here=$(cd "$(dirname "$0")/.." && pwd)
 tb="${LINUX_CROSS_TARBALL:-}"
@@ -12,7 +12,7 @@ tb="${LINUX_CROSS_TARBALL:-}"
 t=$(mktemp -d "${TMPDIR:-/tmp}/linux-cross-test.XXXXXX") || exit 1
 [ -d "$t" ] || exit 1
 trap 'rm -rf "$t"' EXIT
-# spec: build/build-linux-cross.sh -- spelled physically: product-tar.py refuses a destination below a symlink (a Mac's /var is one)
+# spec: build/build-linux-cross.sh -- spelled physically: product-tar.sh refuses a destination below a symlink (a Mac's /var is one)
 t=$(cd "$t" && pwd -P)
 fail() { echo "FAIL: $*"; exit 1; }
 
@@ -24,7 +24,7 @@ root="go$line-cross"
 p="opt/mavergreen/$root"
 
 # spec: build/build-linux-cross.sh -- every entry is under opt/mavergreen/go1NN-cross (or is one of its two parent directories): the one
-#       prefix shipyard's product-tar.py accepts. Nothing for the host's own toolchain in pkg/tool.
+#       prefix shipyard's product-tar.sh accepts. Nothing for the host's own toolchain in pkg/tool.
 tar -tzf "$tb" > "$t/list" || fail "cannot list $tb"
 stray=$(sed 's|/$||' "$t/list" | awk -v p="$p" '$0 != "opt" && $0 != "opt/mavergreen" && $0 != p && index($0, p "/") != 1')
 [ -z "$stray" ] || fail "entries outside $p/: $(printf '%s' "$stray" | head -5 | tr '\n' ' ')"
@@ -69,17 +69,17 @@ else
   echo "skip: LINUX_CROSS_TARBALL_B not set, no reproducibility check"
 fi
 
-# spec: build/build-linux-cross.sh -- install@v1 `products:` unpacks a Linux archive with shipyard's product-tar.py into
+# spec: build/build-linux-cross.sh -- install@v1 `products:` unpacks a Linux archive with shipyard's product-tar.sh into
 #       <root>/usr/local/mavergreen/go1NN-cross; it refuses any entry outside the product prefix
 x="$t/root/usr/local/mavergreen/$root"
-pt="${SHIPYARD_SCRIPTS:-}/product-tar.py"
-if [ -n "${SHIPYARD_SCRIPTS:-}" ] && [ -f "$pt" ] && command -v python3 >/dev/null 2>&1; then
+pt="${SHIPYARD_SCRIPTS:-}/product-tar.sh"
+if [ -n "${SHIPYARD_SCRIPTS:-}" ] && [ -f "$pt" ]; then
   mkdir -p "$t/root/usr/local/mavergreen"
-  python3 "$pt" "$tb" "$root" "$(shasum -a 256 "$tb" | awk '{print $1}')" "$x" || fail "product-tar.py refused $tb"
-  [ -x "$x/bin/go" ] && [ -f "$x/mavergreen.plist" ] || fail "product-tar.py left no bin/go and mavergreen.plist at $x"
-  echo "ok: product-tar.py installs it at <root>/usr/local/mavergreen/$root"
+  sh "$pt" "$tb" "$root" "$(shasum -a 256 "$tb" | awk '{print $1}')" "$x" || fail "product-tar.sh refused $tb"
+  [ -x "$x/bin/go" ] && [ -f "$x/mavergreen.plist" ] || fail "product-tar.sh left no bin/go and mavergreen.plist at $x"
+  echo "ok: product-tar.sh installs it at <root>/usr/local/mavergreen/$root"
 else
-  echo "skip: no python3 or no SHIPYARD_SCRIPTS/product-tar.py, so the archive is extracted with tar"
+  echo "skip: no SHIPYARD_SCRIPTS/product-tar.sh (shipyard v1.0.1130 or later), so the archive is extracted with tar"
   mkdir -p "$t/x" && tar -xzf "$tb" -C "$t/x" || fail "cannot extract $tb"
   mkdir -p "$t/root/usr/local/mavergreen" && mv "$t/x/$p" "$x"
 fi

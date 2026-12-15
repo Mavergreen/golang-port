@@ -15,8 +15,8 @@ env_of() {
   (
     PORT_DIR="$here"; LINE_ROOT="$1"; export PORT_DIR LINE_ROOT
     . "$here/build/env.sh" || exit $?
-    for v in PORT_DIR LINE_ROOT GO_VERSION GO_LINE PREFIX CROSS_PREFIX CA_DIR MACOS_MIN \
-             CROSS_MIN_OS RECAULK_VERSION CLANG22_VERSION CA_SHA256 CA_URL WLU_SYMS PKG_VERSION WORK; do
+    for v in PORT_DIR LINE_ROOT GO_VERSION GO_LINE PREFIX CROSS_PREFIX MACOS_MIN \
+             CROSS_MIN_OS RECAULK_VERSION CLANG22_VERSION WLU_SYMS PKG_VERSION WORK; do
       eval "printf '%s=%s\n' $v \"\$$v\""
     done
   )
@@ -34,13 +34,10 @@ check_line() {
   want "line $line" "GO_LINE=$line"
   want "line $line" "PREFIX=/usr/local/mavergreen/go$line"
   want "line $line" "CROSS_PREFIX=/usr/local/mavergreen/go$line-cross"
-  want "line $line" "CA_DIR=/usr/local/mavergreen/go$line/etc/openssl"
   want "line $line" "MACOS_MIN=10.9"
   want "line $line" "CROSS_MIN_OS=$cross"
   want "line $line" "RECAULK_VERSION=$recaulk"
   want "line $line" "CLANG22_VERSION=22.1.8-mavericks.25"
-  want "line $line" "CA_SHA256=3ff344e30b9b1ed2971044eabb438a08f2e2245ddb5f8ab1a3ad8b63ab4eaf91"
-  want "line $line" "CA_URL=https://curl.se/ca/cacert.pem"
   want "line $line" "WLU_SYMS=_xpc_date_create_from_current"
   want "line $line" "PKG_VERSION=$ver-mavericks.1"
   want "line $line" "WORK=$(printf '%s' "${MAVERICKS_BUILD_ROOT:-${TMPDIR:-/tmp}/mm-build}/golang-go$line" | sed -e 's#//*#/#g')"
@@ -59,6 +56,15 @@ expect_fail() {
 
 check_line 126 1.26.11 20261122.2 11.0
 check_line 127 1.27.4 20261122.2 13.0
+
+# spec: PORT.md, not carried here -- no CA bundle input: env.sh derives none of the bundle's variables, and a line.env that still sets
+#       CA_SHA256 (a line before golang-port 3.0.0) sources without it
+cp -R "$here/tests/fixtures/line-127" "$t/oldca"
+printf 'CA_SHA256=3ff344e30b9b1ed2971044eabb438a08f2e2245ddb5f8ab1a3ad8b63ab4eaf91\n' >> "$t/oldca/line.env"
+( PORT_DIR="$here"; LINE_ROOT="$t/oldca"; export PORT_DIR LINE_ROOT; unset CA_DIR CA_URL CA_SHA256
+  . "$here/build/env.sh" || exit $?
+  for v in CA_DIR CA_URL CA_SHA256; do eval "[ -z \"\${$v:-}\" ]" || { echo "env.sh sets $v"; exit 1; }; done ) >"$t/out" 2>&1 \
+  || fail "the bundle's variables: $(cat "$t/out")"
 
 # spec: build/env.sh -- no LINE_ROOT -> exit 2
 rc=0

@@ -1,0 +1,1 @@
+Go servers that check client certificates themselves now refuse one you mark Never Trust, as Go clients do, and refuse them all while ca-certs' trust is broken.

@@ -2,9 +2,10 @@
 # platform: host-agnostic
 # spec: tests/trust-static.sh -- the loadSystemRoots hook is checked where the line's Go minor keeps it, and only there: root.go's
 #       `compiledTrustPlatformRoots(); handled` (patch 0016) from Go 1.27, root_darwin.go's `compiledTrustPlatformRoots()` (patch 0013)
-#       on Go 1.26; verify.go must call compiledTrustBeforeVerify (0010) and handshake_client.go mavergreentrust.Current().CheckRaw (0020).
+#       on Go 1.26; verify.go must call compiledTrustBeginVerify (0010; 2.0.0's compiledTrustBeforeVerify still passes), and crypto/tls
+#       must carry every compiled-trust hook site of the line's tls patch, each found by its file and call and each refused by name.
 #       On a non-darwin host the table at tests/trust-cases.pin is fetched with shipyard's fetch_pinned_source.sh and the compiled-trust
-#       tests run against it: no CompiledTrust test may skip (but the darwin-only fallback test, with its reason), TestCompiledTrustTable
+#       tests run against it: no CompiledTrust test may skip unless that test itself gave the darwin-only reason, TestCompiledTrustTable
 #       must pass one subtest per consumer row. Proven with tests/fixtures/line-126 and line-127, a stub go and a stub fetcher.
 here=$(cd "$(dirname "$0")/.." && pwd)
 # spec: tests/fixtures/line-* are copies of what a line holds and stay out of the tarball, so this test skips there
@@ -21,12 +22,12 @@ read -r pin_repo pin_digest pin_sha pin_dir < "$here/tests/trust-cases.pin" || f
 
 # spec: tests/trust-static-test.sh -- the stub fetcher records its arguments and lays down what the real one does: DEST is the tarball's
 #       top directory (<name>-<digest>, renamed to DEST), so the table is DEST/<the pin's fourth field>; it lays it at
-#       DEST/$STUB_TABLE_DIR (default tests/trust-cases, today's pin), with $STUB_ROWS consumer rows (default 3); STUB_FETCH_RC fails it
+#       DEST/$STUB_TABLE_DIR (default trust-cases, today's pin), with $STUB_ROWS consumer rows (default 3); STUB_FETCH_RC fails it
 cat > "$t/shipyard/fetch_pinned_source.sh" <<'EOF'
 #!/bin/sh
 echo "$*" > "$STUB/fetch-args"
 [ "${STUB_FETCH_RC:-0}" = 0 ] || { echo "fetch_pinned_source: could not fetch" >&2; exit "$STUB_FETCH_RC"; }
-d="$4/${STUB_TABLE_DIR:-tests/trust-cases}"
+d="$4/${STUB_TABLE_DIR:-trust-cases}"
 i=1; while [ $i -le "${STUB_ROWS:-3}" ]; do mkdir -p "$d/consumer/00$i-row"; : > "$d/consumer/00$i-row/case"; i=$((i + 1)); done
 EOF
 
@@ -37,10 +38,13 @@ set_transcripts() {
     echo PASS; printf 'ok  \tcrypto/internal/mavergreentrust\t0.1s\n'
   } > "$STUB/test-mavergreentrust"
   {
-    i=1; while [ $i -le 13 ]; do echo "--- PASS: TestCompiledTrustCase$i (0.00s)"; i=$((i + 1)); done
-    echo "    root_compiledtrust_test.go:459: the store serves the system roots only on darwin"
-    echo "--- SKIP: TestCompiledTrustFallbackDoesNotDisplaceStore (0.00s)"
-    for n in NeverAccepts IgnoresUnrelatedServerCert TerminatesOnCycle; do echo "--- PASS: TestDenyProbe$n (0.00s)"; done
+    i=1; while [ $i -le 13 ]; do echo "=== RUN   TestCompiledTrustCase$i"; echo "--- PASS: TestCompiledTrustCase$i (0.00s)"; i=$((i + 1)); done
+    for n in SystemCertPoolFollowsStore FallbackDoesNotDisplaceStore; do
+      echo "=== RUN   TestCompiledTrust$n"
+      echo "    root_compiledtrust_test.go:459: the store serves the system roots only on darwin"
+      echo "--- SKIP: TestCompiledTrust$n (0.00s)"
+    done
+    for n in NeverAccepts IgnoresUnrelatedServerCert TerminatesOnCycle DepthCap; do echo "--- PASS: TestDenyProbe$n (0.00s)"; done
     echo "--- PASS: TestFallback (0.00s)"; echo "--- PASS: TestFallbackPanic (0.00s)"
     echo PASS; printf 'ok  \tcrypto/x509\t0.5s\n'
   } > "$STUB/test-x509"
@@ -54,16 +58,28 @@ set_transcripts() {
   } > "$STUB/test-tls"
 }
 
+# spec: tests/trust-static-test.sh -- the crypto/tls hook sites, FILE|CALL|SITE: the call the line's tls patch adds, as the patch spells it,
+#       and the site trust-static.sh names when it is gone
+cat > "$t/tls-sites" <<'SITES'
+handshake_client.go|mavergreentrust.Current().CheckRaw(asn1Data)|verifyServerCertificate's raw-bytes check
+handshake_client.go|mavergreentrust.Current().CheckLeaf(certs[0].Raw, certs[0].RawTBSCertificate)|verifyServerCertificate's pinned-leaf check
+handshake_client.go|mavergreentrust.Current().CheckLeaf(session.peerCertificates[0].Raw, session.peerCertificates[0].RawTBSCertificate)|loadSession's pinned-resumption check
+handshake_server.go|mavergreentrust.Current().CheckRaw(asn1Data)|processCertsFromClient's raw-bytes check
+handshake_server.go|mavergreentrust.Current().CheckLeaf(certs[0].Raw, certs[0].RawTBSCertificate)|processCertsFromClient's pinned-leaf check
+handshake_server.go|mavergreentrust.Current().CheckLeaf(sessionState.peerCertificates[0].Raw, sessionState.peerCertificates[0].RawTBSCertificate)|checkForResumption's (TLS 1.2) pinned-resumption check
+handshake_server_tls13.go|mavergreentrust.Current().CheckLeaf(sessionState.peerCertificates[0].Raw, sessionState.peerCertificates[0].RawTBSCertificate)|checkForResumption's TLS 1.3 PSK-loop pinned-resumption check
+SITES
 # spec: tests/trust-static-test.sh -- tree <dir> <go version> <hook: 126|127> -- a stub Go tree: VERSION, the 10.9 systemVerify fix, the
-#       loadSystemRoots hook, 0010's and 0020's calls, and a go that builds anything, says its host is $STUB_HOST (default linux), records
+#       loadSystemRoots hook, 0010's call and every crypto/tls hook site, and a go that builds anything, says its host is $STUB_HOST (default linux), records
 #       each go test's arguments, and prints $STUB/test-<package> (exiting $STUB/rc-<package> when present)
 tree() {
   d=$1; mkdir -p "$d/bin" "$d/src/crypto/x509" "$d/src/crypto/tls"
   printf '%s\ntime 2026-01-01T00:00:00Z\n' "$2" > "$d/VERSION"
   printf 'package x509\n' > "$d/src/crypto/x509/root.go"
   printf 'package x509\n\tSecTrustCreateWithCertificates(certs, sslPolicy)\n' > "$d/src/crypto/x509/root_darwin.go"
-  printf 'package x509\n\tif err := compiledTrustBeforeVerify(c, &opts); err != nil {\n' > "$d/src/crypto/x509/verify.go"
-  printf 'package tls\n\t\t\tif derr := mavergreentrust.Current().CheckRaw(asn1Data); derr != nil {\n' > "$d/src/crypto/tls/handshake_client.go"
+  printf 'package x509\n\tct, ctErr := compiledTrustBeginVerify(c, &opts)\n' > "$d/src/crypto/x509/verify.go"
+  for _f in handshake_client.go handshake_server.go handshake_server_tls13.go; do printf 'package tls\n' > "$d/src/crypto/tls/$_f"; done
+  while IFS='|' read -r _f _call _site; do printf '\t\tif x := %s; x != nil {\n' "$_call" >> "$d/src/crypto/tls/$_f"; done < "$t/tls-sites"
   case "$3" in
     127) printf '\tif pool, handled, err := compiledTrustPlatformRoots(); handled {\n' >> "$d/src/crypto/x509/root.go" ;;
     126) printf '\tif roots, handled, err := compiledTrustPlatformRoots(); handled {\n' >> "$d/src/crypto/x509/root_darwin.go" ;;
@@ -117,15 +133,25 @@ refuse 126 go1.26.11 127 "root_darwin.go's loadSystemRoots no longer serves ca-c
 refuse 127 go1.27.4 126 "root.go's loadSystemRoots no longer hands darwin to ca-certs' compiled trust (Go 1.27: the line's patch 0016)"
 refuse 126 go1.27.4 127 "is Go 1.26, but the tree at"
 
-# spec: tests/trust-static-test.sh -- 0010's and 0020's calls are each required
+# spec: tests/trust-static-test.sh -- 0010's and 0022's calls are each required
 rm -rf "$t/mbr"; tree "$t/mbr/golang-go127/go" go1.27.4 127
 printf 'package x509\n' > "$t/mbr/golang-go127/go/src/crypto/x509/verify.go"
-LINE_ROOT="$here/tests/fixtures/line-127" MAVERICKS_BUILD_ROOT="$t/mbr" sh "$here/tests/trust-static.sh" > "$t/out" 2>&1 && fail "verify.go without compiledTrustBeforeVerify should fail"
-grep -qF "verify.go no longer calls compiledTrustBeforeVerify (the line's patch 0010)" "$t/out" || fail "0010 refusal: $(cat "$t/out")"
+LINE_ROOT="$here/tests/fixtures/line-127" MAVERICKS_BUILD_ROOT="$t/mbr" sh "$here/tests/trust-static.sh" > "$t/out" 2>&1 && fail "verify.go without compiledTrustBeginVerify should fail"
+grep -qF "verify.go no longer calls compiledTrustBeginVerify (the line's patch 0010)" "$t/out" || fail "0010 refusal: $(cat "$t/out")"
 rm -rf "$t/mbr"; tree "$t/mbr/golang-go127/go" go1.27.4 127
-printf 'package tls\n' > "$t/mbr/golang-go127/go/src/crypto/tls/handshake_client.go"
-LINE_ROOT="$here/tests/fixtures/line-127" MAVERICKS_BUILD_ROOT="$t/mbr" sh "$here/tests/trust-static.sh" > "$t/out" 2>&1 && fail "handshake_client.go without CheckRaw should fail"
-grep -qF "handshake_client.go no longer calls mavergreentrust.Current().CheckRaw (the line's patch 0020)" "$t/out" || fail "0020 refusal: $(cat "$t/out")"
+printf 'package x509\n\tif err := compiledTrustBeforeVerify(c, &opts); err != nil {\n' > "$t/mbr/golang-go127/go/src/crypto/x509/verify.go"
+LINE_ROOT="$here/tests/fixtures/line-127" MAVERICKS_BUILD_ROOT="$t/mbr" sh "$here/tests/trust-static.sh" > "$t/out" 2>&1
+grep -qF "verify.go no longer calls" "$t/out" && fail "a 2.0.0 line's compiledTrustBeforeVerify should still pass: $(cat "$t/out")"
+# spec: tests/trust-static-test.sh -- each crypto/tls hook site is required on its own: with only that call gone from its file, the check
+#       fails naming the file, the call and the site
+while IFS='|' read -r f call site; do
+  rm -rf "$t/mbr"; tree "$t/mbr/golang-go127/go" go1.27.4 127
+  g="$t/mbr/golang-go127/go/src/crypto/tls/$f"
+  grep -vF -- "$call" "$g" > "$t/edit"; mv "$t/edit" "$g"
+  LINE_ROOT="$here/tests/fixtures/line-127" MAVERICKS_BUILD_ROOT="$t/mbr" sh "$here/tests/trust-static.sh" > "$t/out" 2>&1 < /dev/null \
+    && fail "$f without $site should fail"
+  grep -qF "$f no longer calls $call at $site" "$t/out" || fail "$site refusal: $(cat "$t/out")"
+done < "$t/tls-sites"
 
 # spec: tests/trust-static-test.sh -- the table and the test results
 broken "a row short" tls '/TestCompiledTrustTable\/003-row/d' "TestCompiledTrustTable passed 2 rows, but the table has 3"
@@ -134,8 +160,20 @@ broken "the table did not pass" tls '/^--- PASS: TestCompiledTrustTable /d' "Tes
 broken "the table skipped" tls 's/^--- PASS: TestCompiledTrustTable /--- SKIP: TestCompiledTrustTable /' "CompiledTrust tests skipped"
 broken "a CompiledTrust x509 skip" x509 's/PASS: TestCompiledTrustCase4 /SKIP: TestCompiledTrustCase4 /' "CompiledTrust tests skipped"
 broken "the darwin-only skip, for another reason" x509 's/the store serves the system roots only on darwin/no network/' "CompiledTrust tests skipped"
+# spec: tests/trust-static-test.sh -- a skip's reason is the one its own test printed (go test -v's === RUN/NAME/CONT lines say whose output
+#       follows), not whatever line sits above its SKIP line: another test's output between them is no failure, and the darwin-only
+#       reason printed by another test does not excuse a skip
+set_transcripts
+sed -e '/^--- SKIP: TestCompiledTrustFallbackDoesNotDisplaceStore /i\
+=== NAME  TestCompiledTrustCase2\
+    root_compiledtrust_test.go:12: unrelated output\
+=== NAME  TestCompiledTrustFallbackDoesNotDisplaceStore' "$STUB/test-x509" > "$STUB/edit" && mv "$STUB/edit" "$STUB/test-x509"
+pass 127 go1.27.4 127
+broken "the darwin-only reason printed by another test" x509 '/^=== RUN   TestCompiledTrustFallbackDoesNotDisplaceStore/a\
+=== NAME  TestCompiledTrustCase3' "CompiledTrust tests skipped on the host: TestCompiledTrustFallbackDoesNotDisplaceStore"
 broken "too few x509 passes" x509 '/TestCompiledTrustCase13 /d' "expected >=13 CompiledTrust tests to pass in crypto/x509, saw 12"
 broken "a DenyProbe test missing" x509 '/TestDenyProbeTerminatesOnCycle/d' "TestDenyProbeTerminatesOnCycle did not pass"
+broken "the DenyProbe depth-cap test missing" x509 '/TestDenyProbeDepthCap/d' "TestDenyProbeDepthCap did not pass"
 broken "no TestFallback" x509 '/^--- PASS: TestFallback (/d' "upstream TestFallback did not pass"
 broken "a failure" mavergreentrust 's/PASS: TestStoreCase3 /FAIL: TestStoreCase3 /' "a test failed"
 broken "no ok" mavergreentrust '/^ok /d' "go test crypto/internal/mavergreentrust did not report ok"
@@ -149,15 +187,17 @@ unset STUB_ROWS
 STUB_FETCH_RC=1; export STUB_FETCH_RC
 refuse 127 go1.27.4 127 "could not fetch ca-certs' trust-cases table at tests/trust-cases.pin"
 unset STUB_FETCH_RC
-# spec: tests/trust-static-test.sh -- the table's directory is the pin's fourth field, never guessed: a tree that holds its table elsewhere
-#       (ca-certs moved it to trust-cases/ from 3.135.0-mavericks.5) fails until the pin names it, and a pin without the field fails
-STUB_TABLE_DIR=trust-cases; export STUB_TABLE_DIR
-refuse 127 go1.27.4 127 "has no consumer/ in tests/trust-cases (the directory tests/trust-cases.pin names)"
-printf '%s %s %s trust-cases\n' "$pin_repo" "$pin_digest" "$pin_sha" > "$t/moved.pin"
+# spec: tests/trust-static-test.sh -- the table's directory is the pin's fourth field, never guessed: the pin names trust-cases (ca-certs
+#       3.135.0-mavericks.5 and later), so a tree holding its table at the old tests/trust-cases fails, and passes once a pin names that
+#       directory; a pin without the field fails
+[ "$pin_dir" = trust-cases ] || fail "tests/trust-cases.pin names $pin_dir; ca-certs 3.135.0-mavericks.5 and later keep the table in trust-cases"
+STUB_TABLE_DIR=tests/trust-cases; export STUB_TABLE_DIR
+refuse 127 go1.27.4 127 "has no consumer/ in trust-cases (the directory tests/trust-cases.pin names)"
+printf '%s %s %s tests/trust-cases\n' "$pin_repo" "$pin_digest" "$pin_sha" > "$t/moved.pin"
 TRUST_CASES_PIN="$t/moved.pin"; export TRUST_CASES_PIN
 pass 127 go1.27.4 127
-grep -q "^test crypto/tls .*-args -trustcases=.*/trust-cases\$" "$STUB/test-args" && ! grep -q "tests/trust-cases\$" "$STUB/test-args" \
-  || fail "crypto/tls was not run against the pin's trust-cases/: $(cat "$STUB/test-args")"
+grep -q "^test crypto/tls .*-args -trustcases=.*/tests/trust-cases\$" "$STUB/test-args" \
+  || fail "crypto/tls was not run against the pin's tests/trust-cases/: $(cat "$STUB/test-args")"
 unset STUB_TABLE_DIR
 printf '%s %s %s\n' "$pin_repo" "$pin_digest" "$pin_sha" > "$t/short.pin"
 TRUST_CASES_PIN="$t/short.pin"
