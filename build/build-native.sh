@@ -10,8 +10,6 @@ export PORT_DIR
 TL_NAME=build-native.sh
 sh "$PORT_DIR/build/build-builder.sh"
 . "$PORT_DIR/build/toolchain-lib.sh"
-CA="$(sh "$PORT_DIR/build/fetch-ca.sh" | tail -1)"
-[ -f "$CA" ] || tl_die "fetch-ca.sh produced no CA bundle ($CA)"
 RECAULK_LIB="$(tl_cc_var recaulk)"
 
 # spec: PORT.md, the build chain -- the toolchain's own binaries. -trimpath keeps the build host's paths out of them; CC=clang finds the
@@ -30,8 +28,7 @@ stage="$WORK/staging"
 dest="$stage$PREFIX"
 rm -rf "$stage"
 tl_stage darwin amd64 "$dest"
-mkdir -p "$dest/etc/openssl/certs" "$dest/lib"
-cp "$CA" "$dest/etc/openssl/certs/ca-certificates.crt"
+mkdir -p "$dest/lib"
 cp "$RECAULK_LIB" "$dest/lib/librecaulk.a"
 sh "$PORT_DIR/build/write-wrappers.sh" native "$dest"
 # spec: PORT.md, the build chain -- a plain `go build` on the box links 10.9-safe cgo through the shipped wrapper. CC is relative to

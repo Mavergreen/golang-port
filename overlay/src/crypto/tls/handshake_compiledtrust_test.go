@@ -597,7 +597,7 @@ func TestCompiledTrustTLSServerNoCallbackUpstream(t *testing.T) {
 }
 
 // A server that verifies client certificates gets x509's veto (0010), not
-// 0020's: the callback never runs for a denied leaf.
+// 0022's: the callback never runs for a denied leaf.
 func TestCompiledTrustTLSServerVerifiedClientCert(t *testing.T) {
 	m := ctTLSMint(t)
 	ctTLSStore(t, 1, "sha256 "+ctTLSDigest(m.leaf.Raw))
@@ -643,7 +643,7 @@ func TestCompiledTrustTLSServerUnparseableDeniedHandshake(t *testing.T) {
 }
 
 // With a rejected ECH and no EncryptedClientHelloRejectionVerify, upstream
-// verifies with x509 even under InsecureSkipVerify, so 0020's leaf check
+// verifies with x509 even under InsecureSkipVerify, so 0022's leaf check
 // does not run: the denied leaf is refused by Verify (its error wraps the
 // UnknownAuthorityError Verify reported), before VerifyPeerCertificate.
 func TestCompiledTrustTLSECHRejectedWithoutRejectionVerifyRunsVerify(t *testing.T) {
@@ -664,7 +664,7 @@ func TestCompiledTrustTLSECHRejectedWithoutRejectionVerifyRunsVerify(t *testing.
 	}
 	var uae x509.UnknownAuthorityError
 	if !errors.As(err, &uae) {
-		t.Fatalf("err = %#v; want x509's denied error (wrapping UnknownAuthorityError), not 0020's leaf check", err)
+		t.Fatalf("err = %#v; want x509's denied error (wrapping UnknownAuthorityError), not 0022's leaf check", err)
 	}
 	if called {
 		t.Fatal("the callback ran for a denied leaf")

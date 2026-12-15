@@ -116,19 +116,21 @@ for t in $absent; do
     bad "upstream $t ran on darwin, but Go 1.$minor does not build it there -- this suite's per-minor list is stale; review the line's patch 0018"
   fi
 done
-# spec: on-target suite, check 2 -- a bare SKIP is no proof: a test can skip for its own reason, so each must carry patch 0018's. go test -v prints the
-#       indented "root_test.go:NNN: darwin: ..." line just before the "--- SKIP: Test (...)" line.
+# spec: on-target suite, check 2 -- a bare SKIP is no proof: a test can skip for its own reason, so each must carry patch 0018's. A test's own
+#       output is what go test -v prints after its === RUN, CONT, NAME or PAUSE line and before another such line, so the reason is matched
+#       to its test by name, not by the line above its SKIP line (another test's output can come between them).
+own_lines() {
+  awk -v t="$1" '/^=== (RUN|CONT|NAME|PAUSE) / { cur = $3; next } /^[ \t]*--- / { next } cur == t'
+}
 for t in $skips; do
   case "$t" in
     TestEnvVars|TestLoadSystemCertsLoadColonSeparatedDirs) reason="the compiled trust store serves" ;;
     *) reason="Go's verifier over the compiled trust store is the default" ;;
   esac
   if printf '%s\n' "$out" | grep -q "^--- SKIP: $t "; then
-    skipreason="$(printf '%s\n' "$out" | grep -B1 "^--- SKIP: $t " | head -n1)"
-    case "$skipreason" in
-      *"darwin:"*"$reason"*) ;;
-      *) bad "$t skipped, but its reason is not patch 0018's (want 'darwin:' + \"$reason\"), got: $skipreason" ;;
-    esac
+    skipreason="$(printf '%s\n' "$out" | own_lines "$t")"
+    printf '%s\n' "$skipreason" | grep -F "darwin:" | grep -qF "$reason" \
+      || bad "$t skipped, but its reason is not patch 0018's (want 'darwin:' + \"$reason\"), got: $(printf '%s' "$skipreason" | tr '\n' ' ')"
   else
     bad "upstream $t did not SKIP on darwin -- patch 0018 is missing, or it asserts upstream's darwin semantics (env-exclusive roots, or Apple's verifier as the default), which go$GO_LINE deliberately does not have"
   fi

@@ -19,7 +19,7 @@ L="$t/line"
 mkdir -p "$L/components/recaulk" "$L/components/clang22"
 echo 1.27.4 > "$L/UPSTREAM_VERSION"; echo 1.27.4-mavericks.1 > "$L/VERSION"
 echo 3.2.9 > "$L/components/recaulk/version"; echo 22.1.8-mavericks.26 > "$L/components/clang22/version"
-printf 'CROSS_MIN_OS=11.0\nCA_SHA256=0\n' > "$L/line.env"
+printf 'CROSS_MIN_OS=11.0\n' > "$L/line.env"
 [ -n "${SHIPYARD_SCRIPTS:-}" ] && [ -d "$SHIPYARD_SCRIPTS" ] || { mkdir "$t/ship"; SHIPYARD_SCRIPTS="$t/ship"; }
 export SHIPYARD_SCRIPTS
 

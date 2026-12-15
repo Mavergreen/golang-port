@@ -3,7 +3,7 @@
 # spec: PORT.md, the build chain -- build/env.sh: the one place a line's inputs become the build's variables. Sourced, not executed.
 #       usage: LINE_ROOT=<line checkout> . "$PORT_DIR/build/env.sh"
 #       A line (golang-126, golang-127, ...) holds only its inputs: UPSTREAM_VERSION, components/recaulk/version,
-#       components/clang22/version, line.env (CROSS_MIN_OS, CA_SHA256) and optionally VERSION. Everything the
+#       components/clang22/version, line.env (CROSS_MIN_OS) and optionally VERSION. Everything the
 #       build scripts need is derived here, identically on every host.
 # spec: PORT.md, the build chain -- a sourced file cannot locate itself in every sh (dash has no BASH_SOURCE), so the caller says where the
 #       port is: every port script sets PORT_DIR before it sources this.
@@ -62,13 +62,13 @@ export RECAULK_VERSION CLANG22_VERSION
 
 # spec: PORT.md, the build chain -- the line's own constants, in line.env (plain NAME=value lines)
 [ -f "$LINE_ROOT/line.env" ] || { echo "env.sh: no $LINE_ROOT/line.env" >&2; exit 1; }
-for _env_k in CROSS_MIN_OS CA_SHA256; do
+for _env_k in CROSS_MIN_OS; do
   _env_v="$(sed -n "s/^$_env_k=//p" "$LINE_ROOT/line.env" | sed -n 1p)"
   [ -n "$_env_v" ] || { echo "env.sh: $_env_k is not set in $LINE_ROOT/line.env" >&2; exit 1; }
   eval "$_env_k=\$_env_v"
 done
 unset _env_k _env_v
-export CROSS_MIN_OS CA_SHA256
+export CROSS_MIN_OS
 
 # spec: PORT.md, the build chain -- a family checkout may live on NFS, where a build cost 11.16s wall / 25% CPU against 2.96s / 88% on local
 #       disk, with identical user time -- the whole difference is I/O wait.
@@ -99,10 +99,5 @@ export WORK
 
 export PREFIX="/usr/local/mavergreen/go${GO_LINE}"
 export MACOS_MIN="10.9"
-# spec: PORT.md, the build chain -- the native pkg still ships a CA bundle at CA_DIR, which no Go program reads since golang-port 2.0.0
-#       (ca-certs' compiled trust); retiring it, CA_URL and fetch-ca.sh is queued.
 export CROSS_PREFIX="/usr/local/mavergreen/go${GO_LINE}-cross"
-export CA_DIR="$PREFIX/etc/openssl"
 export WLU_SYMS="_xpc_date_create_from_current"
-# spec: PORT.md, the build chain -- CA bundle: curl.se cacert.pem; its SHA-256 is the line's, in line.env.
-export CA_URL="https://curl.se/ca/cacert.pem"

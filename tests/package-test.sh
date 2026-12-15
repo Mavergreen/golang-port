@@ -57,7 +57,7 @@ macho() {
 n="$WORK/staging$PREFIX"; c="$WORK/staging-cross$CROSS_PREFIX"
 for f in bin/go bin/gofmt pkg/tool/darwin_amd64/compile; do macho "$n/$f" x86_64; done
 mk "$n/bin/mavericks-clang"
-mkdir -p "$n/etc/openssl/certs"; : > "$n/etc/openssl/certs/ca-certificates.crt"; echo license > "$n/LICENSE"
+echo license > "$n/LICENSE"
 for f in bin/go bin/gofmt pkg/tool/darwin_arm64/compile; do macho "$c/$f" arm64; done
 mk "$c/bin/mavericks-cross-clang"
 # spec: build/package.sh -- crypto/internal/mavergreentrust names ca-certs' compiled trust, /usr/local/mavergreen/ca-certs/var/trust, as the
@@ -112,7 +112,7 @@ grep -q 'check-standalone-archive: ok' "$t/cross.err" || fail "cross: the checke
 tar -tzf "$na" | sed 's#/$##' | LC_ALL=C sort > "$t/na.list"; tar -tzf "$xa" | sed 's#/$##' | LC_ALL=C sort > "$t/xa.list"
 top="go$GO_LINE-$PKG_VERSION"; xtop="go$GO_LINE-cross-$PKG_VERSION"
 grep -qx "$top/bin/go" "$t/na.list" || fail "native archive has no $top/bin/go: $(tr '\n' ' ' < "$t/na.list")"
-grep -qx "$top/etc/openssl/certs/ca-certificates.crt" "$t/na.list" || fail "native archive has no CA bundle"
+grep -q "^$top/etc" "$t/na.list" && fail "native archive has an etc/: golang-port ships no CA bundle"
 grep -qx "$xtop/bin/go" "$t/xa.list" || fail "cross archive has no $xtop/bin/go"
 grep -q 'mavergreen\.plist$' "$t/na.list" "$t/xa.list" && fail "an archive holds the pkg manifest"
 grep -qx "$xtop/SDKs" "$t/xa.list" && fail "the cross archive holds the SDKs link: sdk10-9 is a require, the wrapper finds the SDK"
@@ -149,6 +149,9 @@ for p in xn xx; do
   [ "$first" = dev.mavergreen.base ] || fail "$p: dev.mavergreen.base is the first component, got '$first'"
 done
 echo "ok: dev.mavergreen.base first"
+# spec: PORT.md, not carried here -- no CA bundle in either payload
+[ ! -e "$t/vn/usr/local/mavergreen/go$GO_LINE/etc" ] || fail "the native pkg installs an etc/: golang-port ships no CA bundle"
+[ ! -e "$t/vx/usr/local/mavergreen/go$GO_LINE-cross/etc" ] || fail "the cross pkg installs an etc/"
 
 # spec: build/package.sh -- the manifests: product, group go, line
 mf() { echo "$t/$1/usr/local/mavergreen/$2/mavergreen.plist"; }
@@ -247,6 +250,11 @@ sh "$here/build/package.sh" native > "$t/self.out" 2> "$t/self.err" && fail "nat
 grep -q 'self-reference' "$t/self.err" || fail "the checker's finding is shown: $(cat "$t/self.err")"
 grep -q 'check-standalone-archive.sh refused' "$t/self.err" || fail "package.sh says the checker refused: $(cat "$t/self.err")"
 rm -f "$n/bin/self"
+# spec: PORT.md, not carried here -- a staged CA bundle (an older build-native.sh's) fails the package
+mkdir -p "$n/etc/openssl/certs"; : > "$n/etc/openssl/certs/ca-certificates.crt"
+sh "$here/build/package.sh" native > "$t/ca.out" 2> "$t/ca.err" && fail "native packaged a staged CA bundle"
+grep -q 'etc/openssl is staged' "$t/ca.err" || fail "the staged-bundle refusal names etc/openssl: $(cat "$t/ca.err")"
+rm -rf "$n/etc"
 # spec: build/package.sh -- a line still declaring the keychain union's retired standalone-text deviation fails: it excuses nothing now
 cp -R "$fx" "$t/line-olddev"
 printf '\n- standalone-text:src/crypto/x509/root_keychainunion_darwin*.go: the retired CA-bundle default list\n' >> "$t/line-olddev/INGREDIENTS.md"

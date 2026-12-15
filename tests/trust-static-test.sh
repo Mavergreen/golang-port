@@ -133,7 +133,7 @@ refuse 126 go1.26.11 127 "root_darwin.go's loadSystemRoots no longer serves ca-c
 refuse 127 go1.27.4 126 "root.go's loadSystemRoots no longer hands darwin to ca-certs' compiled trust (Go 1.27: the line's patch 0016)"
 refuse 126 go1.27.4 127 "is Go 1.26, but the tree at"
 
-# spec: tests/trust-static-test.sh -- 0010's and 0020's calls are each required
+# spec: tests/trust-static-test.sh -- 0010's and 0022's calls are each required
 rm -rf "$t/mbr"; tree "$t/mbr/golang-go127/go" go1.27.4 127
 printf 'package x509\n' > "$t/mbr/golang-go127/go/src/crypto/x509/verify.go"
 LINE_ROOT="$here/tests/fixtures/line-127" MAVERICKS_BUILD_ROOT="$t/mbr" sh "$here/tests/trust-static.sh" > "$t/out" 2>&1 && fail "verify.go without compiledTrustBeginVerify should fail"

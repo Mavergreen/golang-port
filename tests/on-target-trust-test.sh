@@ -58,14 +58,19 @@ good() {
     echo "--- PASS: TestFallback (0.00s)"
     echo "--- PASS: TestFallbackPanic (0.00s)"
     if [ "$1" = 27 ]; then
+      echo "=== RUN   TestSSLCertEnvOverride"
       echo "--- PASS: TestSSLCertEnvOverride (0.06s)"
+      echo "=== RUN   TestEnvVars"
       echo "    root_test.go:129: darwin: the compiled trust store serves the system roots, and SSL_CERT_FILE and SSL_CERT_DIR are not honoured (PORT.md invariant 5)"
       echo "--- SKIP: TestEnvVars (0.00s)"
+      echo "=== RUN   TestLoadSystemCertsLoadColonSeparatedDirs"
       echo "    root_test.go:259: darwin: the compiled trust store serves the system roots, and SSL_CERT_FILE and SSL_CERT_DIR are not honoured (PORT.md invariant 5)"
       echo "--- SKIP: TestLoadSystemCertsLoadColonSeparatedDirs (0.00s)"
     fi
+    echo "=== RUN   TestIssue51759"
     echo "    verify_test.go:1704: darwin: Go's verifier over the compiled trust store is the default, not Apple's (PORT.md)"
     echo "--- SKIP: TestIssue51759 (0.00s)"
+    echo "=== RUN   TestHybridPool"
     echo "    hybrid_pool_test.go:24: darwin: Go's verifier over the compiled trust store is the default, and it does no AIA fetching (PORT.md)"
     echo "--- SKIP: TestHybridPool (0.00s)"
     echo PASS; printf 'ok  \tcrypto/x509\t3.205s\n'
@@ -89,6 +94,10 @@ check2() {
   good "$1"
   sed -e "$3" "$t/transcript-$2" > "$t/edit" && mv "$t/edit" "$t/transcript-$2"
   [ -z "${EXTRA:-}" ] || printf '%s\n' "$EXTRA" >> "$t/transcript-x509"
+  suite "$1"
+}
+# spec: tests/on-target-trust-test.sh -- suite <minor>: check2's run, on the transcripts as they stand
+suite() {
   STUB_MINOR=$1 MAVERGREEN_CLANG22="$t/clang22" GOROOT="$t/goroot" sh "$here/tests/on-target/run.sh" > "$t/suite" 2>&1
   sed -n '/pure-go \[/q;p' "$t/suite" > "$t/check2"
   sed -n '/^FAIL: /p' "$t/check2" > "$t/fails"
@@ -133,6 +142,18 @@ expect "reason without darwin:" x509 's/verify_test.go:1704: darwin: /verify_tes
 expect "reasons swapped" x509 's/root_test.go:129: darwin: .*/root_test.go:129: darwin: Go'"'"'s verifier over the compiled trust store is the default (PORT.md)/' \
   "TestEnvVars skipped, but its reason is not patch 0018's"
 expect "a SKIP with no reason line" x509 '/hybrid_pool_test.go:24:/d' "TestHybridPool skipped, but its reason is not patch 0018's"
+# spec: tests/on-target/run.sh -- a skip's reason is its own test's output, matched by name: another test's output between a reason and its SKIP
+#       line passes, and the reason printed under another test's === NAME line, even just above the SKIP line, fails
+good 27
+awk '{ print } /verify_test.go:1704:/ { print "=== NAME  TestFallback"; print "    root_test.go:300: another test'"'"'s line"; print "=== NAME  TestIssue51759" }' \
+  "$t/transcript-x509" > "$t/edit" && mv "$t/edit" "$t/transcript-x509"
+suite 27
+[ ! -s "$t/fails" ] || die "another test's output between a reason and its SKIP line should pass: $(cat "$t/fails")"
+good 27
+awk '/hybrid_pool_test.go:24:/ { print "=== NAME  TestFallback" } { print }' "$t/transcript-x509" > "$t/edit" && mv "$t/edit" "$t/transcript-x509"
+suite 27
+grep -qF "TestHybridPool skipped, but its reason is not patch 0018's" "$t/fails" \
+  || die "a reason printed under another test's === NAME line should fail: $(cat "$t/fails")"
 expect "no ok line" x509 '/^ok /d' "go test crypto/x509 did not report ok"
 EXTRA='    --- FAIL: TestFallback/sub (0.00s)'
 expect "a FAIL line" x509 '' "tests failed on the target"

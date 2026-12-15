@@ -1,0 +1,1 @@
+Running Go programs now obey a Never Trust mark at their next certificate check, with no restart.
