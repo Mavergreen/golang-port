@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/metrics"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -373,6 +374,33 @@ func TestDenyProbeTerminatesOnCycle(t *testing.T) {
 	}
 }
 
+// The probe looks at issuers up to compiledTrustProbeDepth steps above the
+// leaf and no further: a deny there is found, one step beyond it is not.
+func TestDenyProbeDepthCap(t *testing.T) {
+	kleaf := ctNewKey(t, "depth.test", false)
+	ktop := ctNewKey(t, "Depth 0", true)
+	leaf := ctIssue(t, kleaf, ktop, nil)
+	// chain[i] is i+1 steps above the leaf: chain[0] issued the leaf.
+	var chain []*Certificate
+	prev := ktop
+	for i := 0; i < compiledTrustProbeDepth+2; i++ {
+		k := ctNewKey(t, "Depth "+strconv.Itoa(i+1), true)
+		chain = append(chain, ctIssue(t, prev, k, nil))
+		prev = k
+	}
+	probe := func(deny *Certificate) bool {
+		s := ctStore(t, 1, []string{"sha256 " + ctSha256(deny.Raw)})
+		opts := ctOpts("depth.test", chain...)
+		return compiledTrustDenyProbe(s, leaf, &opts)
+	}
+	if !probe(chain[compiledTrustProbeDepth-1]) {
+		t.Errorf("probe missed a denied cert %d steps above the leaf (the cap)", compiledTrustProbeDepth)
+	}
+	if probe(chain[compiledTrustProbeDepth]) {
+		t.Errorf("probe found a denied cert %d steps above the leaf, past the cap of %d", compiledTrustProbeDepth+1, compiledTrustProbeDepth)
+	}
+}
+
 func TestCompiledTrustBrokenStoreRefusesCallerRoots(t *testing.T) {
 	p := ctMint(t)
 	defer mavergreentrust.SetForTest(&mavergreentrust.Store{State: mavergreentrust.Broken, BrokenPath: "/broken/deny"})()
@@ -425,6 +453,29 @@ func TestCompiledTrustPlatformRoots(t *testing.T) {
 	roots, handled, err = compiledTrustPlatformRoots()
 	if !handled || err != nil || roots == nil || !roots.systemPool {
 		t.Fatalf("Missing: compiledTrustPlatformRoots = %v, %v, %v; want the systemPool marker", roots, handled, err)
+	}
+}
+
+// SystemCertPool hands out a copy on a ready store: a caller that adds to it
+// changes neither the next call's pool nor the store's own anchor pool.
+func TestCompiledTrustSystemCertPoolIsACopy(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("the store serves the system roots only on darwin")
+	}
+	ctResetSystemRoots(t)
+	p := ctMint(t)
+	s := ctStore(t, 1, nil, p.r1)
+	mine, err := SystemCertPool()
+	if err != nil || mine == compiledTrustPool(s) {
+		t.Fatalf("SystemCertPool = %p, %v; want a copy of the store's pool %p", mine, err, compiledTrustPool(s))
+	}
+	mine.AddCert(p.r2)
+	next, err := SystemCertPool()
+	if err != nil || next == mine || next.contains(p.r2) || next.len() != 1 {
+		t.Fatalf("after adding to one copy, SystemCertPool = %v, %v; want the store's anchor alone", next, err)
+	}
+	if compiledTrustPool(s).contains(p.r2) {
+		t.Fatal("adding to SystemCertPool's result changed the store's anchor pool")
 	}
 }
 
@@ -624,6 +675,18 @@ func TestCompiledTrustFallbackDoesNotDisplaceStore(t *testing.T) {
 		t.Skip("the store serves the system roots only on darwin")
 	}
 	p := ctMint(t)
+	// A store that keeps the system roots is no non-default behaviour, so
+	// x509usefallbackroots is not counted (root_compiledtrust_darwin.go).
+	fallbackEvents := func(t *testing.T) uint64 {
+		t.Helper()
+		m := []metrics.Sample{{Name: "/godebug/non-default-behavior/x509usefallbackroots:events"}}
+		metrics.Read(m)
+		if m[0].Value.Kind() != metrics.KindUint64 {
+			t.Fatalf("%s is not a counter", m[0].Name)
+		}
+		return m[0].Value.Uint64()
+	}
+	before := fallbackEvents(t)
 	fallback := func() *CertPool { return ctPool(p.r2) }
 	wantOnlyR1 := func(t *testing.T) {
 		t.Helper()
@@ -676,14 +739,21 @@ func TestCompiledTrustFallbackDoesNotDisplaceStore(t *testing.T) {
 			}
 		})
 	}
+	if after := fallbackEvents(t); after != before {
+		t.Errorf("x509usefallbackroots counted %d non-default events with the store in charge; want none", after-before)
+	}
 	t.Run("missing, forced: upstream", func(t *testing.T) {
 		ctResetSystemRoots(t)
 		t.Cleanup(mavergreentrust.SetForTest(&mavergreentrust.Store{State: mavergreentrust.Missing}))
 		t.Setenv("GODEBUG", "x509usefallbackroots=1")
 		fb := fallback()
+		was := fallbackEvents(t)
 		SetFallbackRoots(fb)
 		if systemRootsPool() != fb {
 			t.Fatal("a missing store must leave upstream's fallback in charge")
+		}
+		if fallbackEvents(t) == was {
+			t.Error("upstream's fallback over Apple's verifier counted no x509usefallbackroots event")
 		}
 	})
 }

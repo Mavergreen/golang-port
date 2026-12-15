@@ -31,6 +31,11 @@ func compiledTrustRootsFor(s *mavergreentrust.Store) (*CertPool, bool, error) {
 // SetFallbackRoots pool, decides darwin's system roots (the fallback hooks in
 // initSystemRoots and SetFallbackRoots): a ready or broken store does, even
 // with GODEBUG=x509usefallbackroots=1; a missing one leaves upstream's fallback.
+//
+// spec: PORT.md, invariant 5 -- when this reports true the hooks return
+// before upstream's x509usefallbackroots.IncNonDefault: the setting has no
+// effect on a ready or broken store, so no non-default behaviour happened and
+// none is counted.
 func compiledTrustOwnsSystemRoots() bool {
 	return mavergreentrust.Current().State != mavergreentrust.Missing
 }

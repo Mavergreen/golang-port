@@ -741,8 +741,25 @@ func TestCompiledTrustTLSServerPinnedResumption(t *testing.T) {
 	}
 }
 
+// ctTLSSessionCache is a ClientSessionCache that records the keys it was
+// given a session for, and the keys it was told to drop.
+type ctTLSSessionCache struct {
+	ClientSessionCache
+	stored, dropped []string
+}
+
+func (c *ctTLSSessionCache) Put(key string, cs *ClientSessionState) {
+	if cs == nil {
+		c.dropped = append(c.dropped, key)
+	} else {
+		c.stored = append(c.stored, key)
+	}
+	c.ClientSessionCache.Put(key, cs)
+}
+
 // A pinned client does not resume a session whose server leaf is now
-// denied, or under a broken store: the full handshake fails instead.
+// denied, or under a broken store: the full handshake fails instead, and
+// the cached session is dropped.
 func TestCompiledTrustTLSClientPinnedResumption(t *testing.T) {
 	m := ctTLSMint(t)
 	var called bool
@@ -769,17 +786,29 @@ func TestCompiledTrustTLSClientPinnedResumption(t *testing.T) {
 						MinVersion:   vers,
 						MaxVersion:   vers,
 					}
+					cache := &ctTLSSessionCache{ClientSessionCache: NewLRUClientSessionCache(4)}
 					client := &Config{
 						InsecureSkipVerify: true,
-						ClientSessionCache: NewLRUClientSessionCache(4),
+						ClientSessionCache: cache,
 						MinVersion:         vers,
 						MaxVersion:         vers,
 					}
 					pin(client)
 					ctTLSResumeOnce(t, client, server)
+					if len(cache.stored) == 0 {
+						t.Fatal("the client cached no session")
+					}
+					key := cache.stored[len(cache.stored)-1]
+					cache.dropped = nil
 					flip.store(t)
 					called = false
 					r := ctTLSConnect(t, client, server)
+					if len(cache.dropped) != 1 || cache.dropped[0] != key {
+						t.Fatalf("the client dropped %q; want its cached session %q dropped once", cache.dropped, key)
+					}
+					if cs, ok := cache.Get(key); ok || cs != nil {
+						t.Fatal("the refused session is still cached")
+					}
 					if r.resumed {
 						t.Fatal("the session resumed")
 					}
