@@ -68,15 +68,19 @@ change only through a trust-policy brainstorm, never inside a port.
    `GODEBUG=x509usefallbackroots=1`. *Why:* a Never Trust must not stop applying because a Python or conda
    environment set `SSL_CERT_FILE`, or a program bundled its own fallback roots. *Reconsider:* never while Go reads ca-certs'
    compiled trust.
-6. **crypto/tls checks what x509 cannot see.** A server certificate x509 cannot parse is checked on its raw bytes: a ready
-   store that denies it fails the handshake denied. A pinned connection (`InsecureSkipVerify` with `VerifyPeerCertificate`
-   or `VerifyConnection`) gets the leaf veto and the broken-store failure before its callback runs. Plain
-   `InsecureSkipVerify` with neither callback is upstream: no veto, no broken-store failure, except that an unparseable
-   certificate the store denies fails denied (upstream fails it on the parse error anyway). x509 callers holding unparseable bytes get Go's parse error; the deny reason is reported on crypto/tls's path. The server side
-   (a server verifying client certificates, including pinned ones: `RequireAnyClientCert` with `VerifyPeerCertificate`) gets the x509
-   veto through `Verify`, but neither the raw-bytes reason nor the pinned-leaf veto (out of scope).
-   *Why:* the contract's rows send unparseable and pinned leaves, and only crypto/tls holds their bytes. *Reconsider:* when
-   upstream reshapes `verifyServerCertificate`.
+6. **crypto/tls checks what x509 cannot see, on both sides.** A peer certificate x509 cannot parse (a server's, or a
+   client's sent to a server) is checked on its raw bytes: a ready store that denies it fails the handshake denied. A
+   pinned connection gets the leaf veto and the broken-store failure before its callback runs: on the client,
+   `InsecureSkipVerify` with `VerifyPeerCertificate` or `VerifyConnection` (or a rejected ECH with
+   `EncryptedClientHelloRejectionVerify`); on the server, `RequestClientCert` or `RequireAnyClientCert` with
+   `VerifyPeerCertificate` or `VerifyConnection` (from golang-port 2.1.0). Both fail with a `bad_certificate` alert. Plain
+   `InsecureSkipVerify`, or a server that does not verify client certificates and has no callback, is upstream: no veto, no
+   broken-store failure, except that an unparseable certificate the store denies fails denied (upstream fails it on the parse
+   error anyway). A server that verifies client certificates (`VerifyClientCertIfGiven`, `RequireAndVerifyClientCert`) gets
+   x509's veto through `Verify`. x509 callers holding unparseable bytes get Go's parse error; the deny reason is reported on
+   crypto/tls's path. *Why:* the contract's rows send unparseable and pinned leaves, a pin is a verification on either side
+   (rule 5), and only crypto/tls holds their bytes. *Reconsider:* when upstream reshapes `verifyServerCertificate` or
+   `processCertsFromClient`.
 7. **Go has no DANE.** The README's DANE-EE check is not applicable; the pinned-key check is
    `TestCompiledTrustDANEAndPinLeaf`. *Reconsider:* if crypto/tls gains DANE.
 8. **Apple's verifier works on every macOS.** Below 10.15 `systemVerify` uses `SecTrustEvaluate` and
@@ -99,13 +103,13 @@ bump** of this port (`tests/port-md-test.sh` holds every name here to the overla
 | 0016-root-loadsystemroots-compiledtrust-hook.patch (Go 1.27 and later: `root.go`, `loadSystemRoots`) | `compiledTrustPlatformRoots` (darwin: `root_compiledtrust_darwin.go`; elsewhere: `root_compiledtrust_other.go`) |
 | 0017-root-fallback-compiledtrust-hook.patch (`root.go`, `systemRootsPool`, `initSystemRoots` and `SetFallbackRoots`) | `compiledTrustFollowSystemRoots` (from golang-port 2.1.0), `compiledTrustOwnsSystemRoots` |
 | 0018-root-test-darwin-keychainunion.patch (tests: crypto/x509's `root_test.go`, `verify_test.go`, `hybrid_pool_test.go`; crypto/tls's `bogo_shim_test.go`) | `compiledTrustOwnsSystemRoots` (Go 1.27's `TestSSLCertEnvOverride`), `mavergreentrust.SetForTest` (`TestFallback`, the BoGo shim) |
-| 0020-tls-compiledtrust.patch (`crypto/tls/handshake_client.go`, `verifyServerCertificate`) | `mavergreentrust.Current`, `mavergreentrust.Store.CheckRaw`, `mavergreentrust.Store.CheckLeaf` |
+| 0020-tls-compiledtrust.patch (`crypto/tls/handshake_client.go`, `verifyServerCertificate`; `crypto/tls/handshake_server.go`, `processCertsFromClient`, from golang-port 2.1.0) | `mavergreentrust.Current`, `mavergreentrust.Store.CheckRaw`, `mavergreentrust.Store.CheckLeaf` |
 | 0021-deps-test-mavergreentrust.patch (`go/build/deps_test.go`) | — (places `crypto/internal/mavergreentrust` in the dependency graph) |
 
 | Overlay file (new file) | Uses from hooks |
 |---|---|
 | `root_legacysectrust_darwin.go` | 0005/0006's `internal/macos` wrappers (`SecTrustGetCssmResultCode`, `SecTrustResultType`) |
-| `crypto/tls/*_test.go` | 0020's checks (the tests drive `verifyServerCertificate` through them) |
+| `crypto/tls/*_test.go` | 0020's checks (the tests drive `verifyServerCertificate` and `processCertsFromClient` through them) |
 | `crypto/internal/mavergreentrust` | 0021's place in `deps_test.go` (`TestDependencies` fails without it) |
 
 **Upstream internals the overlay relies on**
@@ -237,18 +241,23 @@ go.env can mean anything else by it (queued: upstream GOROOT-relative CC in go.e
 or the toolchains stop naming their own wrapper in go.env.
 
 ### 0020-tls-compiledtrust.patch
-Hook. Two checks in `handshake_client.go`'s `verifyServerCertificate`, through `mavergreentrust.Current()`. A server
-certificate x509 cannot parse is checked on its raw bytes (`CheckRaw`): if a ready store denies it, the handshake fails
-denied (a `CertificateVerificationError` wrapping `ErrDenied`, with no `UnverifiedCertificates`) instead of upstream's parse
-error. When x509 verification will not run but a callback that sees the peer's certificates will (`InsecureSkipVerify` with
-`VerifyPeerCertificate` or `VerifyConnection`, or a rejected ECH with `EncryptedClientHelloRejectionVerify`), `CheckLeaf`
-runs before any callback: a broken store fails store-broken (a `mavergreentrust.Error`), a denied leaf denied. Plain
-`InsecureSkipVerify` with neither callback is upstream, unchecked, except that the unparseable-certificate deny reason applies
-even under plain `InsecureSkipVerify` (upstream fails that handshake on the parse error anyway; a denied one fails denied). Resumption is unchanged (the full handshake already
-checked those certificates). *Why:* invariant 6 — x509's veto (0010) never sees bytes it cannot parse, nor a pinned
+Hook. The same two checks on each side, through `mavergreentrust.Current()`: in `handshake_client.go`'s
+`verifyServerCertificate`, and (from golang-port 2.1.0) in `handshake_server.go`'s `processCertsFromClient`, which serves TLS
+1.2 and 1.3. A peer certificate x509 cannot parse is checked on its raw bytes (`CheckRaw`): if a ready store denies it, the
+handshake fails denied (a `CertificateVerificationError` wrapping `ErrDenied`, with no `UnverifiedCertificates`) instead of
+upstream's parse error. When x509 verification will not run but a callback that sees the peer's certificates will,
+`CheckLeaf` runs before any callback: a broken store fails store-broken (a `mavergreentrust.Error`), a denied leaf denied,
+each with a `bad_certificate` alert. On the client that is `InsecureSkipVerify` with `VerifyPeerCertificate` or
+`VerifyConnection`, or a rejected ECH with `EncryptedClientHelloRejectionVerify`; on the server, a `ClientAuth` below
+`VerifyClientCertIfGiven` with `VerifyPeerCertificate` or `VerifyConnection` (which runs after `processCertsFromClient`).
+Plain `InsecureSkipVerify`, or a server with neither callback that does not verify, is upstream, unchecked, except that the
+unparseable-certificate deny reason applies there too (upstream fails that handshake on the parse error anyway; a denied one
+fails denied). A handshake reads one ca-certs build: each check calls `Current` once, and on each side the two checks and
+x509's `Verify` exclude one another. Resumption is not re-checked against a newer build (invariant 1): the full handshake
+checked those certificates. *Why:* invariant 6 — x509's veto (0010) never sees bytes it cannot parse, nor a pinned
 connection that skips `Verify`. Its number is the line's; the port's own 0020-cmd-go-goroot-relative-cc.patch is a
 different patch (the port's patches are applied after the line's). *Reconsider:* when upstream reshapes
-`verifyServerCertificate`.
+`verifyServerCertificate` or `processCertsFromClient`.
 
 ### 0021-deps-test-mavergreentrust.patch
 Hook (tests). `go/build`'s `deps_test.go` places `crypto/internal/mavergreentrust` between `crypto/x509/pkix` and
@@ -348,9 +357,13 @@ row count must equal the table's: `tests/trust-static.sh` and `tests/on-target/r
 contract's acceptance test. *Reconsider:* when ca-certs changes the table's layout.
 
 ### overlay/src/crypto/tls/handshake_compiledtrust_test.go
-Overlay (portable tests). `TestCompiledTrustTLS*`: unparseable denied and not denied, pinned (both callbacks) denied leaf by
-digest and by TBS, a broken store failing a pinned connection, a clean leaf reaching the callback, and plain
-`InsecureSkipVerify` staying upstream. *Why:* invariant 6. *Reconsider:* as 0020.
+Overlay (portable tests). `TestCompiledTrustTLS*`, on the client: unparseable denied (by raw sha256, sha1 and lifted TBS)
+and not denied, pinned (every callback, ECH rejection under `InsecureSkipVerify` included) denied leaf by digest and by TBS,
+a broken store failing a pinned connection, a denied intermediate ignored under a pin, and plain `InsecureSkipVerify` staying
+upstream, each failure's alert checked. `TestCompiledTrustTLSServer*`, on the server, through full TLS 1.2 and 1.3
+handshakes: unparseable client certificates denied and not denied, `RequestClientCert` and `RequireAnyClientCert` with each
+callback (denied leaf by sha256, sha1 and TBS, broken store, denied intermediate ignored), no callback staying upstream, and
+the verifying modes keeping x509's veto. *Why:* invariant 6. *Reconsider:* as 0020.
 
 ## Build chain
 

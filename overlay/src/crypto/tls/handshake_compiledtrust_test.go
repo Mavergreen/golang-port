@@ -8,6 +8,7 @@ import (
 	"crypto/elliptic"
 	"crypto/internal/mavergreentrust"
 	"crypto/rand"
+	"crypto/sha1"
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -23,9 +24,14 @@ import (
 	"time"
 )
 
-// ctTLSChain mints a root, an intermediate i1 and a leaf, and returns
-// leaf and i1 as DER.
-func ctTLSChain(t *testing.T) (leaf, i1 *x509.Certificate) {
+// ctTLSMinted is a minted root, intermediate i1 and leaf; the leaf serves
+// either side of a handshake.
+type ctTLSMinted struct {
+	root, i1, leaf *x509.Certificate
+	leafKey        *ecdsa.PrivateKey
+}
+
+func ctTLSMint(t *testing.T) ctTLSMinted {
 	t.Helper()
 	now := time.Now()
 	key := func() *ecdsa.PrivateKey {
@@ -48,7 +54,7 @@ func ctTLSChain(t *testing.T) (leaf, i1 *x509.Certificate) {
 			c.KeyUsage = x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature
 		} else {
 			c.KeyUsage = x509.KeyUsageDigitalSignature
-			c.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}
+			c.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth}
 			c.DNSNames = []string{"example.test"}
 		}
 		return c
@@ -66,10 +72,18 @@ func ctTLSChain(t *testing.T) (leaf, i1 *x509.Certificate) {
 	}
 	rk, ik, lk := key(), key(), key()
 	rt := tmpl(1, "ct-tls root", true)
-	root := issue(rt, rk, rt, rk)
-	i1 = issue(tmpl(2, "ct-tls i1", true), ik, root, rk)
-	leaf = issue(tmpl(3, "ct-tls leaf", false), lk, i1, ik)
-	return leaf, i1
+	m := ctTLSMinted{root: issue(rt, rk, rt, rk), leafKey: lk}
+	m.i1 = issue(tmpl(2, "ct-tls i1", true), ik, m.root, rk)
+	m.leaf = issue(tmpl(3, "ct-tls leaf", false), lk, m.i1, ik)
+	return m
+}
+
+// ctTLSChain mints a root, an intermediate i1 and a leaf, and returns
+// leaf and i1.
+func ctTLSChain(t *testing.T) (leaf, i1 *x509.Certificate) {
+	t.Helper()
+	m := ctTLSMint(t)
+	return m.leaf, m.i1
 }
 
 // ctTLSStore writes a compiled-trust outputs dir with the given format and
@@ -111,55 +125,128 @@ func ctTLSDigest(b []byte) string {
 	return hex.EncodeToString(d[:])
 }
 
-// runPeerCerts runs the client's server-certificate check on raw, over a
-// pipe whose far end is drained (alerts are written to it).
-func runPeerCerts(t *testing.T, cfg *Config, raw [][]byte) error {
+func ctTLSDigestSHA1(b []byte) string {
+	d := sha1.Sum(b)
+	return hex.EncodeToString(d[:])
+}
+
+// ctTLSNoAlert is the alert reported when none was sent.
+const ctTLSNoAlert = -1
+
+// ctTLSFirstAlert is the description of the first record in b when that
+// record is a plaintext alert.
+func ctTLSFirstAlert(b []byte) int {
+	if len(b) < 7 || recordType(b[0]) != recordTypeAlert {
+		return ctTLSNoAlert
+	}
+	return int(b[6])
+}
+
+// ctTLSRun runs f, which writes to p1, while p1's far end p2 is drained,
+// and returns the alert written and f's error.
+func ctTLSRun(p1, p2 net.Conn, f func() error) (int, error) {
+	got := make(chan []byte)
+	go func() {
+		b, _ := io.ReadAll(p2)
+		got <- b
+	}()
+	err := f()
+	p1.Close()
+	b := <-got
+	p2.Close()
+	return ctTLSFirstAlert(b), err
+}
+
+// runPeerCertsAlert runs the client's server-certificate check on raw and
+// returns the alert it sent and its error.
+func runPeerCertsAlert(t *testing.T, cfg *Config, raw [][]byte) (int, error) {
 	t.Helper()
 	p1, p2 := net.Pipe()
-	done := make(chan struct{})
-	go func() {
-		io.Copy(io.Discard, p2)
-		close(done)
-	}()
 	c := Client(p1, cfg)
 	c.serverName = cfg.ServerName
-	err := c.verifyServerCertificate(raw)
-	p1.Close()
-	<-done
-	p2.Close()
+	return ctTLSRun(p1, p2, func() error { return c.verifyServerCertificate(raw) })
+}
+
+// runPeerCerts runs the client's server-certificate check on raw.
+func runPeerCerts(t *testing.T, cfg *Config, raw [][]byte) error {
+	t.Helper()
+	_, err := runPeerCertsAlert(t, cfg, raw)
 	return err
+}
+
+// runClientCertsAlert runs the server's client-certificate check on raw
+// and returns the alert it sent and its error.
+func runClientCertsAlert(t *testing.T, cfg *Config, raw [][]byte) (int, error) {
+	t.Helper()
+	p1, p2 := net.Pipe()
+	c := Server(p1, cfg)
+	c.vers = VersionTLS13
+	return ctTLSRun(p1, p2, func() error { return c.processCertsFromClient(Certificate{Certificate: raw}) })
 }
 
 func ctTLSTrailingByte(der []byte) []byte {
 	return append(append([]byte(nil), der...), 0)
 }
 
-func TestCompiledTrustTLSUnparseableDenied(t *testing.T) {
-	leaf, i1 := ctTLSChain(t)
-	ctTLSStore(t, 2, "tbs-sha256 "+ctTLSDigest(i1.RawTBSCertificate))
+type ctTLSDeny struct {
+	format int
+	line   string
+}
+
+// ctTLSUnparseableDenies name i1 with a trailing byte, which x509 cannot
+// parse, by each digest CheckRaw takes.
+func ctTLSUnparseableDenies(i1 *x509.Certificate) map[string]ctTLSDeny {
 	bad := ctTLSTrailingByte(i1.Raw)
-	if _, err := x509.ParseCertificate(bad); err == nil {
-		t.Fatal("i1 with a trailing byte parses; the test needs it not to")
+	return map[string]ctTLSDeny{
+		"sha256":     {1, "sha256 " + ctTLSDigest(bad)},
+		"sha1":       {1, "sha1 " + ctTLSDigestSHA1(bad)},
+		"tbs-sha256": {2, "tbs-sha256 " + ctTLSDigest(i1.RawTBSCertificate)},
 	}
-	err := runPeerCerts(t, &Config{ServerName: "example.test"}, [][]byte{leaf.Raw, bad})
+}
+
+// ctTLSWantDeniedUnparseable checks the failure for unparseable bytes a
+// ready store denies.
+func ctTLSWantDeniedUnparseable(t *testing.T, alert int, err error) {
+	t.Helper()
 	if !errors.Is(err, mavergreentrust.ErrDenied) {
 		t.Fatalf("err = %v; want ErrDenied", err)
 	}
 	var cve *CertificateVerificationError
-	if !errors.As(err, &cve) {
-		t.Fatalf("err = %T %v; want *CertificateVerificationError", err, err)
+	if !errors.As(err, &cve) || cve.UnverifiedCertificates != nil {
+		t.Fatalf("err = %#v; want *CertificateVerificationError with no certificates", err)
+	}
+	if alert != int(alertBadCertificate) {
+		t.Fatalf("alert = %d; want bad_certificate (%d)", alert, alertBadCertificate)
+	}
+}
+
+func TestCompiledTrustTLSUnparseableDenied(t *testing.T) {
+	leaf, i1 := ctTLSChain(t)
+	bad := ctTLSTrailingByte(i1.Raw)
+	if _, err := x509.ParseCertificate(bad); err == nil {
+		t.Fatal("i1 with a trailing byte parses; the test needs it not to")
+	}
+	for name, d := range ctTLSUnparseableDenies(i1) {
+		t.Run(name, func(t *testing.T) {
+			ctTLSStore(t, d.format, d.line)
+			alert, err := runPeerCertsAlert(t, &Config{ServerName: "example.test"}, [][]byte{leaf.Raw, bad})
+			ctTLSWantDeniedUnparseable(t, alert, err)
+		})
 	}
 }
 
 func TestCompiledTrustTLSUnparseableNotDenied(t *testing.T) {
 	leaf, i1 := ctTLSChain(t)
 	ctTLSStore(t, 2)
-	err := runPeerCerts(t, &Config{ServerName: "example.test"}, [][]byte{leaf.Raw, ctTLSTrailingByte(i1.Raw)})
+	alert, err := runPeerCertsAlert(t, &Config{ServerName: "example.test"}, [][]byte{leaf.Raw, ctTLSTrailingByte(i1.Raw)})
 	if err == nil || !strings.Contains(err.Error(), "failed to parse certificate from server") {
 		t.Fatalf("err = %v; want upstream's parse error", err)
 	}
 	if errors.Is(err, mavergreentrust.ErrDenied) {
 		t.Fatalf("err = %v; must not be ErrDenied", err)
+	}
+	if alert != int(alertDecodeError) {
+		t.Fatalf("alert = %d; want upstream's decode_error (%d)", alert, alertDecodeError)
 	}
 }
 
@@ -189,6 +276,14 @@ func ctTLSPinnedConfigs(called *bool) map[string]*Config {
 				return nil
 			},
 		},
+		"InsecureSkipVerify+EncryptedClientHelloRejectionVerify": {
+			InsecureSkipVerify:             true,
+			EncryptedClientHelloConfigList: []byte{0},
+			EncryptedClientHelloRejectionVerify: func(ConnectionState) error {
+				*called = true
+				return nil
+			},
+		},
 	}
 }
 
@@ -199,13 +294,16 @@ func TestCompiledTrustTLSPinnedDeniedLeaf(t *testing.T) {
 	for name, cfg := range ctTLSPinnedConfigs(&called) {
 		t.Run(name, func(t *testing.T) {
 			called = false
-			err := runPeerCerts(t, cfg, [][]byte{leaf.Raw, i1.Raw})
+			alert, err := runPeerCertsAlert(t, cfg, [][]byte{leaf.Raw, i1.Raw})
 			if !errors.Is(err, mavergreentrust.ErrDenied) {
 				t.Fatalf("err = %v; want ErrDenied", err)
 			}
 			var cve *CertificateVerificationError
 			if !errors.As(err, &cve) || len(cve.UnverifiedCertificates) != 2 {
 				t.Fatalf("err = %#v; want *CertificateVerificationError with both certs", err)
+			}
+			if alert != int(alertBadCertificate) {
+				t.Fatalf("alert = %d; want bad_certificate (%d)", alert, alertBadCertificate)
 			}
 			if called {
 				t.Fatal("the callback ran for a denied leaf")
@@ -219,9 +317,9 @@ func TestCompiledTrustTLSPinnedDeniedLeafByTBS(t *testing.T) {
 	ctTLSStore(t, 2, "tbs-sha256 "+ctTLSDigest(leaf.RawTBSCertificate))
 	var called bool
 	cfg := ctTLSPinnedConfigs(&called)["VerifyPeerCertificate"]
-	err := runPeerCerts(t, cfg, [][]byte{leaf.Raw, i1.Raw})
-	if !errors.Is(err, mavergreentrust.ErrDenied) || called {
-		t.Fatalf("err = %v, called = %v; want ErrDenied and no callback", err, called)
+	alert, err := runPeerCertsAlert(t, cfg, [][]byte{leaf.Raw, i1.Raw})
+	if !errors.Is(err, mavergreentrust.ErrDenied) || called || alert != int(alertBadCertificate) {
+		t.Fatalf("err = %v, called = %v, alert = %d; want ErrDenied, no callback, bad_certificate", err, called, alert)
 	}
 }
 
@@ -232,9 +330,12 @@ func TestCompiledTrustTLSPinnedBrokenStore(t *testing.T) {
 	for name, cfg := range ctTLSPinnedConfigs(&called) {
 		t.Run(name, func(t *testing.T) {
 			called = false
-			err := runPeerCerts(t, cfg, [][]byte{leaf.Raw, i1.Raw})
+			alert, err := runPeerCertsAlert(t, cfg, [][]byte{leaf.Raw, i1.Raw})
 			if !errors.Is(err, mavergreentrust.ErrStoreBroken) {
 				t.Fatalf("err = %v; want ErrStoreBroken", err)
+			}
+			if alert != int(alertBadCertificate) {
+				t.Fatalf("alert = %d; want bad_certificate (%d)", alert, alertBadCertificate)
 			}
 			if called {
 				t.Fatal("the callback ran with a broken store")
@@ -243,9 +344,11 @@ func TestCompiledTrustTLSPinnedBrokenStore(t *testing.T) {
 	}
 }
 
-func TestCompiledTrustTLSPinnedCleanLeafRunsCallback(t *testing.T) {
+// Under a pin only the leaf is checked: a denied intermediate does not stop
+// the callback, which decides.
+func TestCompiledTrustTLSPinnedDeniedIntermediateIgnored(t *testing.T) {
 	leaf, i1 := ctTLSChain(t)
-	ctTLSStore(t, 2, "sha256 "+ctTLSDigest(i1.Raw)) // only the leaf is checked here
+	ctTLSStore(t, 2, "sha256 "+ctTLSDigest(i1.Raw))
 	var called bool
 	for name, cfg := range ctTLSPinnedConfigs(&called) {
 		t.Run(name, func(t *testing.T) {
@@ -269,5 +372,217 @@ func TestCompiledTrustTLSInsecureNoCallbackUpstream(t *testing.T) {
 	ctTLSStore(t, 1, "sha256 "+ctTLSDigest(leaf.Raw))
 	if err := runPeerCerts(t, &Config{InsecureSkipVerify: true}, [][]byte{leaf.Raw, i1.Raw}); err != nil {
 		t.Fatalf("denied leaf: err = %v; want nil", err)
+	}
+}
+
+// The server side mirrors the client: unparseable client certificates get
+// the deny reason, and a client certificate the server does not verify
+// (ClientAuth below VerifyClientCertIfGiven) but hands to a callback gets
+// the leaf veto and the broken-store failure first.
+
+func TestCompiledTrustTLSServerUnparseableDenied(t *testing.T) {
+	leaf, i1 := ctTLSChain(t)
+	bad := ctTLSTrailingByte(i1.Raw)
+	for name, d := range ctTLSUnparseableDenies(i1) {
+		for _, auth := range []ClientAuthType{RequestClientCert, RequireAnyClientCert, RequireAndVerifyClientCert} {
+			t.Run(name+"/"+auth.String(), func(t *testing.T) {
+				ctTLSStore(t, d.format, d.line)
+				alert, err := runClientCertsAlert(t, &Config{ClientAuth: auth}, [][]byte{leaf.Raw, bad})
+				ctTLSWantDeniedUnparseable(t, alert, err)
+			})
+		}
+	}
+}
+
+func TestCompiledTrustTLSServerUnparseableNotDenied(t *testing.T) {
+	leaf, i1 := ctTLSChain(t)
+	ctTLSStore(t, 2)
+	alert, err := runClientCertsAlert(t, &Config{ClientAuth: RequireAnyClientCert}, [][]byte{leaf.Raw, ctTLSTrailingByte(i1.Raw)})
+	if err == nil || !strings.Contains(err.Error(), "failed to parse client certificate") {
+		t.Fatalf("err = %v; want upstream's parse error", err)
+	}
+	if errors.Is(err, mavergreentrust.ErrDenied) {
+		t.Fatalf("err = %v; must not be ErrDenied", err)
+	}
+	if alert != int(alertDecodeError) {
+		t.Fatalf("alert = %d; want upstream's decode_error (%d)", alert, alertDecodeError)
+	}
+}
+
+// ctTLSHandshake runs a full handshake at vers in which the client presents
+// m's leaf and i1 and checks nothing; it returns the alert the client
+// received and the server's error.
+func ctTLSHandshake(t *testing.T, m ctTLSMinted, server *Config, vers uint16) (int, error) {
+	t.Helper()
+	chain := Certificate{Certificate: [][]byte{m.leaf.Raw, m.i1.Raw}, PrivateKey: m.leafKey}
+	server.Certificates = []Certificate{chain}
+	server.MinVersion, server.MaxVersion = vers, vers
+	client := &Config{
+		Certificates:       []Certificate{chain},
+		InsecureSkipVerify: true,
+		MinVersion:         vers,
+		MaxVersion:         vers,
+	}
+	cRaw, sRaw := localPipe(t)
+	deadline := time.Now().Add(30 * time.Second)
+	cRaw.SetDeadline(deadline)
+	sRaw.SetDeadline(deadline)
+	serverErr := make(chan error, 1)
+	go func() {
+		s := Server(sRaw, server)
+		err := s.Handshake()
+		if err != nil {
+			io.Copy(io.Discard, sRaw)
+		}
+		s.Close()
+		serverErr <- err
+	}()
+	c := Client(cRaw, client)
+	err := c.Handshake()
+	if err == nil {
+		_, err = c.Read(make([]byte, 1))
+	}
+	c.Close()
+	got := ctTLSNoAlert
+	var a alert
+	if errors.As(err, &a) {
+		got = int(a)
+	}
+	return got, <-serverErr
+}
+
+var ctTLSVersions = map[string]uint16{"TLS12": VersionTLS12, "TLS13": VersionTLS13}
+
+// ctTLSServerPinnedConfigs are the server configs whose callback sees a
+// client certificate x509 did not verify: each records whether it was
+// called with one, and accepts.
+func ctTLSServerPinnedConfigs(called *bool) map[string]func() *Config {
+	peer := func(raw [][]byte, _ [][]*x509.Certificate) error {
+		if len(raw) > 0 {
+			*called = true
+		}
+		return nil
+	}
+	conn := func(cs ConnectionState) error {
+		if len(cs.PeerCertificates) > 0 {
+			*called = true
+		}
+		return nil
+	}
+	return map[string]func() *Config{
+		"RequireAnyClientCert/VerifyPeerCertificate": func() *Config {
+			return &Config{ClientAuth: RequireAnyClientCert, VerifyPeerCertificate: peer}
+		},
+		"RequestClientCert/VerifyPeerCertificate": func() *Config {
+			return &Config{ClientAuth: RequestClientCert, VerifyPeerCertificate: peer}
+		},
+		"RequireAnyClientCert/VerifyConnection": func() *Config {
+			return &Config{ClientAuth: RequireAnyClientCert, VerifyConnection: conn}
+		},
+		"RequestClientCert/VerifyConnection": func() *Config {
+			return &Config{ClientAuth: RequestClientCert, VerifyConnection: conn}
+		},
+	}
+}
+
+func TestCompiledTrustTLSServerPinned(t *testing.T) {
+	m := ctTLSMint(t)
+	cases := []struct {
+		name  string
+		store func(t *testing.T)
+		want  error // nil: the callback runs and the handshake succeeds
+	}{
+		{"DeniedLeaf", func(t *testing.T) { ctTLSStore(t, 1, "sha256 "+ctTLSDigest(m.leaf.Raw)) }, mavergreentrust.ErrDenied},
+		{"DeniedLeafBySHA1", func(t *testing.T) { ctTLSStore(t, 1, "sha1 "+ctTLSDigestSHA1(m.leaf.Raw)) }, mavergreentrust.ErrDenied},
+		{"DeniedLeafByTBS", func(t *testing.T) { ctTLSStore(t, 2, "tbs-sha256 "+ctTLSDigest(m.leaf.RawTBSCertificate)) }, mavergreentrust.ErrDenied},
+		{"BrokenStore", ctTLSBrokenStore, mavergreentrust.ErrStoreBroken},
+		// Under a pin only the leaf is checked; the callback decides.
+		{"DeniedIntermediateIgnored", func(t *testing.T) { ctTLSStore(t, 2, "sha256 "+ctTLSDigest(m.i1.Raw)) }, nil},
+	}
+	var called bool
+	for vname, vers := range ctTLSVersions {
+		for cname, cfg := range ctTLSServerPinnedConfigs(&called) {
+			for _, tc := range cases {
+				t.Run(vname+"/"+cname+"/"+tc.name, func(t *testing.T) {
+					tc.store(t)
+					called = false
+					alert, err := ctTLSHandshake(t, m, cfg(), vers)
+					if tc.want == nil {
+						if err != nil {
+							t.Fatalf("err = %v; want nil", err)
+						}
+						if !called {
+							t.Fatal("the callback did not run")
+						}
+						return
+					}
+					if !errors.Is(err, tc.want) {
+						t.Fatalf("err = %v; want %v", err, tc.want)
+					}
+					var cve *CertificateVerificationError
+					if !errors.As(err, &cve) || len(cve.UnverifiedCertificates) != 2 {
+						t.Fatalf("err = %#v; want *CertificateVerificationError with both certs", err)
+					}
+					if alert != int(alertBadCertificate) {
+						t.Fatalf("client got alert %d; want bad_certificate (%d)", alert, alertBadCertificate)
+					}
+					if called {
+						t.Fatal("the callback ran")
+					}
+				})
+			}
+		}
+	}
+}
+
+// With no callback, a server that does not verify client certificates is
+// upstream: no veto, no broken-store failure.
+func TestCompiledTrustTLSServerNoCallbackUpstream(t *testing.T) {
+	m := ctTLSMint(t)
+	stores := map[string]func(t *testing.T){
+		"BrokenStore": ctTLSBrokenStore,
+		"DeniedLeaf":  func(t *testing.T) { ctTLSStore(t, 1, "sha256 "+ctTLSDigest(m.leaf.Raw)) },
+	}
+	for vname, vers := range ctTLSVersions {
+		for _, auth := range []ClientAuthType{RequestClientCert, RequireAnyClientCert} {
+			for sname, store := range stores {
+				t.Run(vname+"/"+auth.String()+"/"+sname, func(t *testing.T) {
+					store(t)
+					if _, err := ctTLSHandshake(t, m, &Config{ClientAuth: auth}, vers); err != nil {
+						t.Fatalf("err = %v; want nil", err)
+					}
+				})
+			}
+		}
+	}
+}
+
+// A server that verifies client certificates gets x509's veto (0010), not
+// 0020's: the callback never runs for a denied leaf.
+func TestCompiledTrustTLSServerVerifiedClientCert(t *testing.T) {
+	m := ctTLSMint(t)
+	ctTLSStore(t, 1, "sha256 "+ctTLSDigest(m.leaf.Raw))
+	for vname, vers := range ctTLSVersions {
+		for _, auth := range []ClientAuthType{VerifyClientCertIfGiven, RequireAndVerifyClientCert} {
+			t.Run(vname+"/"+auth.String(), func(t *testing.T) {
+				called := false
+				roots := x509.NewCertPool()
+				roots.AddCert(m.root)
+				cfg := &Config{
+					ClientAuth: auth,
+					ClientCAs:  roots,
+					VerifyPeerCertificate: func([][]byte, [][]*x509.Certificate) error {
+						called = true
+						return nil
+					},
+				}
+				if _, err := ctTLSHandshake(t, m, cfg, vers); !errors.Is(err, mavergreentrust.ErrDenied) {
+					t.Fatalf("err = %v; want ErrDenied", err)
+				}
+				if called {
+					t.Fatal("the callback ran for a denied leaf")
+				}
+			})
+		}
 	}
 }
