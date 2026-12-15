@@ -37,7 +37,7 @@ unset CC CXX CGO_ENABLED GOFLAGS GO_EXTLINK_ENABLED GOOS GOARCH GODEBUG SSL_CERT
 export GOROOT="$goroot" GOCACHE="$tmp/gocache" GOENV=off GOTOOLCHAIN=local GOPROXY=off
 go="$goroot/bin/go"
 x509="$goroot/src/crypto/x509"
-fail=0
+fail=0 rows=""
 bad() { echo "FAIL: $*"; fail=1; }
 
 # spec: PORT.md, the build chain -- OS X 10.9's SecTrustEvaluate faults when the policies argument is a CFArray, so systemVerify hands the SSL
@@ -56,13 +56,24 @@ elif [ "$minor" -eq 26 ]; then
 else
   bad "no trust-hook contract for Go 1.$minor: add one before a go1$minor line uses this check"
 fi
-# spec: PORT.md, the build chain -- Verify's veto and broken-store refusal (0010), and crypto/tls's raw-bytes deny check (0020), on every minor;
-#       0010 calls compiledTrustBeginVerify from golang-port 2.1.0, and a line still on 2.0.0's 0010 calls compiledTrustBeforeVerify, which the
-#       overlay keeps (PORT.md, the hook table)
+# spec: PORT.md, the build chain -- Verify's veto and broken-store refusal (0010) on every minor; 0010 calls compiledTrustBeginVerify from
+#       golang-port 2.1.0, and a line still on 2.0.0's 0010 calls compiledTrustBeforeVerify, which the overlay keeps (PORT.md, the hook table)
 grep -qE 'compiledTrust(Begin|Before)Verify' "$x509/verify.go" \
   || bad "verify.go no longer calls compiledTrustBeginVerify (the line's patch 0010)"
-grep -qF 'mavergreentrust.Current().CheckRaw' "$goroot/src/crypto/tls/handshake_client.go" \
-  || bad "handshake_client.go no longer calls mavergreentrust.Current().CheckRaw (the line's patch 0020)"
+# spec: PORT.md, invariant 6 -- crypto/tls's hook sites (the line's tls patch), each found by its file and the call the patch adds, never by
+#       the patch's name or number: FILE|CALL|SITE, SITE what a failure names
+tlsdir="$goroot/src/crypto/tls"
+while IFS='|' read -r f call site; do
+  grep -qF -- "$call" "$tlsdir/$f" || bad "$f no longer calls $call at $site (the line's crypto/tls compiled-trust patch)"
+done <<'SITES'
+handshake_client.go|mavergreentrust.Current().CheckRaw(asn1Data)|verifyServerCertificate's raw-bytes check
+handshake_client.go|mavergreentrust.Current().CheckLeaf(certs[0].Raw, certs[0].RawTBSCertificate)|verifyServerCertificate's pinned-leaf check
+handshake_client.go|mavergreentrust.Current().CheckLeaf(session.peerCertificates[0].Raw, session.peerCertificates[0].RawTBSCertificate)|loadSession's pinned-resumption check
+handshake_server.go|mavergreentrust.Current().CheckRaw(asn1Data)|processCertsFromClient's raw-bytes check
+handshake_server.go|mavergreentrust.Current().CheckLeaf(certs[0].Raw, certs[0].RawTBSCertificate)|processCertsFromClient's pinned-leaf check
+handshake_server.go|mavergreentrust.Current().CheckLeaf(sessionState.peerCertificates[0].Raw, sessionState.peerCertificates[0].RawTBSCertificate)|checkForResumption's (TLS 1.2) pinned-resumption check
+handshake_server_tls13.go|mavergreentrust.Current().CheckLeaf(sessionState.peerCertificates[0].Raw, sessionState.peerCertificates[0].RawTBSCertificate)|checkForResumption's TLS 1.3 PSK-loop pinned-resumption check
+SITES
 
 # spec: PORT.md, the build chain -- every non-darwin GOOS builds crypto/x509 and crypto/tls through the overlay's _other.go stubs
 for os in linux windows; do
@@ -110,17 +121,24 @@ if [ "$("$go" env GOHOSTOS)" != darwin ]; then
     all="$(printf '%s\n%s\n%s\n' "$out_store" "$out_x509" "$out_tls")"
     failed="$(printf '%s\n' "$all" | grep -E '^[[:space:]]*--- FAIL: ' || true)"
     [ -z "$failed" ] || bad "a test failed on the host: $failed"
-    # spec: PORT.md, the build chain -- no CompiledTrust test may skip; the one exception is the darwin-only fallback test, and only with its reason
-    skipped="$(printf '%s\n' "$all" | grep -E '^[[:space:]]*--- SKIP: TestCompiledTrust' | grep -v '^--- SKIP: TestCompiledTrustFallbackDoesNotDisplaceStore ' || true)"
-    if printf '%s\n' "$out_x509" | grep -q '^--- SKIP: TestCompiledTrustFallbackDoesNotDisplaceStore '; then
-      printf '%s\n' "$out_x509" | grep -B1 '^--- SKIP: TestCompiledTrustFallbackDoesNotDisplaceStore ' | head -n1 \
-        | grep -q 'the store serves the system roots only on darwin' \
-        || skipped="$skipped TestCompiledTrustFallbackDoesNotDisplaceStore (not for its darwin-only reason)"
-    fi
-    [ -z "$skipped" ] || bad "CompiledTrust tests skipped on the host: $skipped"
+    # spec: PORT.md, the build chain -- no CompiledTrust test may skip, unless that test itself printed the darwin-only reason (the store serves
+    #       the system roots only on darwin). A test's own output is what go test -v prints after its === RUN, === CONT or === NAME line and
+    #       before another such line, so a skip is matched to its reason by the test's name, not by the line above its SKIP line.
+    unexcused() {
+      awk -v why='the store serves the system roots only on darwin' '
+        /^=== (RUN|CONT|NAME|PAUSE) / { cur = $3; next }
+        /^[[:space:]]*--- (PASS|FAIL|SKIP): / {
+          if ($2 == "SKIP:" && $3 ~ /^TestCompiledTrust/ && !($3 in excused)) printf " %s", $3
+          next
+        }
+        cur != "" && index($0, why) { excused[cur] = 1 }
+      '
+    }
+    skipped="$(printf '%s\n' "$all" | unexcused)"
+    [ -z "$skipped" ] || bad "CompiledTrust tests skipped on the host:$skipped"
     n="$(printf '%s\n' "$out_x509" | grep -c '^--- PASS: TestCompiledTrust' || true)"
     [ "$n" -ge 13 ] || bad "expected >=13 CompiledTrust tests to pass in crypto/x509, saw $n -- did -run match nothing?"
-    for t in TestDenyProbeNeverAccepts TestDenyProbeIgnoresUnrelatedServerCert TestDenyProbeTerminatesOnCycle; do
+    for t in TestDenyProbeNeverAccepts TestDenyProbeIgnoresUnrelatedServerCert TestDenyProbeTerminatesOnCycle TestDenyProbeDepthCap; do
       printf '%s\n' "$out_x509" | grep -q "^--- PASS: $t " || bad "$t did not pass on the host"
     done
     for t in TestFallback TestFallbackPanic; do
@@ -138,4 +156,5 @@ if [ "$("$go" env GOHOSTOS)" != darwin ]; then
 fi
 
 [ "$fail" = 0 ] || exit 1
-echo "PASS: trust-static"
+[ -z "$rows" ] || rows=" (TestCompiledTrustTable: $rows rows of $nrows in the pinned table)"
+echo "PASS: trust-static$rows"

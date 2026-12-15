@@ -3,7 +3,7 @@
 # spec: PORT.md, the build chain -- the on-target suite: what only a real 10.9 box can prove about an installed go1NN. Run it in the
 #       mavericks-vm guest after installing the line's native pkg (and clang22, which cgo and the external link need).
 #       usage: GO_LINE=127 sh tests/on-target/run.sh        (GOROOT=<dir> overrides /usr/local/mavergreen/go$GO_LINE; GO_LINE is then
-#              read from `go version`)
+#              read from `go version`; ON_TARGET_EXPECT_NO_TRUST=1 says the guest has no ca-certs var/trust, which otherwise fails)
 #       Covers: go version; ca-certs' compiled trust (crypto/internal/mavergreentrust, crypto/x509's CompiledTrust, DenyProbe, LegacySecTrust
 #       and fallback tests, crypto/tls against the installed ca-certs' consumer table, patch 0018's darwin SKIPs with their reasons per Go
 #       minor, and an untrusted chain rejected through the installed store); the pure-Go link (default, CGO_ENABLED=0 and a go test
@@ -100,7 +100,7 @@ skipped="$(printf '%s\n%s\n%s\n' "$out_store" "$out" "$out_tls" | grep -E '^[[:s
 [ -z "$skipped" ] || bad "tests skipped on the target (they must run here): $skipped"
 passed="$(printf '%s\n' "$out" | grep -c '^--- PASS: TestCompiledTrust' || true)"
 [ "$passed" -ge 14 ] || bad "expected >=14 CompiledTrust tests to pass in crypto/x509, saw $passed -- did -run match nothing?"
-for t in TestDenyProbeNeverAccepts TestDenyProbeIgnoresUnrelatedServerCert TestDenyProbeTerminatesOnCycle \
+for t in TestDenyProbeNeverAccepts TestDenyProbeIgnoresUnrelatedServerCert TestDenyProbeTerminatesOnCycle TestDenyProbeDepthCap \
   TestLegacySecTrustRejectsUntrusted TestLegacySecTrustSystemVerifyVerifiesChain TestLegacySecTrustTypedErrors; do
   printf '%s\n' "$out" | grep -q "^--- PASS: $t " || bad "$t did not pass"
 done
@@ -136,7 +136,7 @@ done
 nskips="$(printf '%s' "$skips" | wc -w | tr -d ' ')"
 if [ "$minor" -ge 27 ]; then also=", TestSSLCertEnvOverride"; else also=""; fi
 echo "ok   crypto/internal/mavergreentrust: $(printf '%s\n' "$out_store" | grep -c '^--- PASS: ' || true) tests"
-echo "ok   crypto/x509: $passed CompiledTrust, 3 DenyProbe and 3 LegacySecTrust tests, TestFallback, TestFallbackPanic$also; patch 0018's $nskips SKIPs with their reasons"
+echo "ok   crypto/x509: $passed CompiledTrust, 4 DenyProbe and 3 LegacySecTrust tests, TestFallback, TestFallbackPanic$also; patch 0018's $nskips SKIPs with their reasons"
 # spec: on-target suite, check 2 -- ca-certs' consumer table: TestCompiledTrustTable passes one subtest per consumer/*/ row
 tlspassed="$(printf '%s\n' "$out_tls" | grep -c '^--- PASS: TestCompiledTrust' || true)"
 [ "$tlspassed" -ge 9 ] || bad "expected >=9 CompiledTrust tests to pass in crypto/tls, saw $tlspassed -- did -run match nothing?"
@@ -151,15 +151,20 @@ if [ -n "$nrows" ]; then
 fi
 
 # spec: on-target suite, check 2 -- the real store: tests/trust/untrusted, a chain to an unknown CA, verified with the installed ca-certs' compiled
-#       trust, is rejected as untrusted and the program says nothing on stderr. Only when ca-certs has no var/trust yet (an installed ca-certs
-#       that compiles no trust) is Go's missing-store behaviour accepted -- Apple's verifier, and its one stderr line -- and the suite says so.
+#       trust, is rejected as untrusted and the program says nothing on stderr. ca-certs 3.135.0-mavericks.3 and later always ship var/trust,
+#       so a missing one fails. Only a run that says it expects none (ON_TARGET_EXPECT_NO_TRUST=1: an older ca-certs, or none) accepts Go's
+#       missing-store behaviour -- Apple's verifier, and its one stderr line -- and the suite says so; such a run with var/trust there fails.
 cp -R "$here/trust/untrusted" "$tmp/untrusted"
 printf 'module untrusted\n\n%s\n' "$gomod" > "$tmp/untrusted/go.mod"
 if ot_build "untrusted" "$tmp/untrusted" go build -o "$tmp/untrusted.bin" .; then
   want='REJECTED x509.UnknownAuthorityError'
   rs_out="$("$tmp/untrusted.bin" 2>"$tmp/untrusted.err")" || true
   rs_err="$(cat "$tmp/untrusted.err")"
-  if [ "$rs_out" != "$want" ]; then
+  if [ "${ON_TARGET_EXPECT_NO_TRUST:-}" = 1 ] && [ -d "$trustdir" ]; then
+    bad "real store: ON_TARGET_EXPECT_NO_TRUST=1, but $trustdir exists -- this run was to have no ca-certs store"
+  elif [ "${ON_TARGET_EXPECT_NO_TRUST:-}" != 1 ] && [ ! -d "$trustdir" ]; then
+    bad "real store: $trustdir does not exist -- ca-certs 3.135.0-mavericks.3 and later always ship one (set ON_TARGET_EXPECT_NO_TRUST=1 only for a run that expects none)"
+  elif [ "$rs_out" != "$want" ]; then
     if [ -d "$trustdir" ]; then bad "real store [$trustdir]: want '$want', got: $rs_out"; else bad "real store [missing $trustdir]: want '$want', got: $rs_out"; fi
   elif [ -d "$trustdir" ]; then
     if [ -z "$rs_err" ]; then echo "ok   real store [$trustdir]: $rs_out"
@@ -168,7 +173,7 @@ if ot_build "untrusted" "$tmp/untrusted" go build -o "$tmp/untrusted.bin" .; the
     case "$rs_err" in
       *"ca-certs is not installed"*)
         [ "$(printf '%s\n' "$rs_err" | wc -l | tr -d ' ')" = 1 ] || bad "real store: the missing-store line must be one line, got: $rs_err"
-        echo "ok   real store: MISSING -- $trustdir does not exist (the installed ca-certs compiles no trust yet), so Go used Apple's verifier: $rs_out" ;;
+        echo "ok   real store: MISSING, as ON_TARGET_EXPECT_NO_TRUST=1 says -- $trustdir does not exist, so Go used Apple's verifier: $rs_out" ;;
       *) bad "real store: $trustdir does not exist, but the program did not say ca-certs is missing (stderr: ${rs_err:-empty})" ;;
     esac
   fi

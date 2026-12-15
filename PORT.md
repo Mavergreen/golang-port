@@ -16,7 +16,7 @@ Before changing or dropping any carried change during a port to a new Go minor: 
 ## Trust invariants (crypto/x509 and crypto/tls on darwin)
 
 These hold on every line, from golang-port 2.0.0. ca-certs' consumer contract (its
-`tests/trust-cases/CONSUMER.md` and `README`, installed at `/usr/local/mavergreen/ca-certs/share/ca-certs/trust-cases/`)
+`trust-cases/CONSUMER.md` and `README`, installed at `/usr/local/mavergreen/ca-certs/share/ca-certs/trust-cases/`)
 is the specification, and its consumer table is the acceptance test: `tests/trust-static.sh` (the lines' Linux build) runs it
 at the commit `tests/trust-cases.pin` names, and check 2 of `tests/on-target/run.sh` (the 10.9 guest) runs the installed
 one. Tests named `TestCompiledTrust*`, `TestDenyProbe*` and the `crypto/internal/mavergreentrust` tests pin the rest. These
@@ -82,8 +82,9 @@ change only through a trust-policy brainstorm, never inside a port.
    x509's veto through `Verify`. x509 callers holding unparseable bytes get Go's parse error; the deny reason is reported on
    crypto/tls's path. A pinned session whose leaf is now denied, or whose store is now broken, is not resumed (on either side):
    the full handshake runs instead and fails. *Why:* the contract's rows send unparseable and pinned leaves, a pin is a verification on either side
-   (rule 5), and only crypto/tls holds their bytes. *Reconsider:* when upstream reshapes `verifyServerCertificate` or
-   `processCertsFromClient`.
+   (rule 5), and only crypto/tls holds their bytes. *Reconsider:* when upstream reshapes `verifyServerCertificate`,
+   `processCertsFromClient`, `loadSession` (handshake_client.go), `checkForResumption` (handshake_server.go) or the PSK loop
+   of handshake_server_tls13.go's `checkForResumption`.
 7. **Go has no DANE.** The README's DANE-EE check is not applicable; the pinned-key check is
    `TestCompiledTrustDANEAndPinLeaf`. *Reconsider:* if crypto/tls gains DANE.
 8. **Apple's verifier works on every macOS.** Below 10.15 `systemVerify` uses `SecTrustEvaluate` and
@@ -106,7 +107,7 @@ bump** of this port (`tests/port-md-test.sh` holds every name here to the overla
 | 0016-root-loadsystemroots-compiledtrust-hook.patch (Go 1.27 and later: `root.go`, `loadSystemRoots`) | `compiledTrustPlatformRoots` (darwin: `root_compiledtrust_darwin.go`; elsewhere: `root_compiledtrust_other.go`) |
 | 0017-root-fallback-compiledtrust-hook.patch (`root.go`, `systemRootsPool`, `initSystemRoots` and `SetFallbackRoots`) | `compiledTrustFollowSystemRoots` (from golang-port 2.1.0), `compiledTrustOwnsSystemRoots` |
 | 0018-root-test-darwin-keychainunion.patch (tests: crypto/x509's `root_test.go`, `verify_test.go`, `hybrid_pool_test.go`; crypto/tls's `bogo_shim_test.go`) | `compiledTrustOwnsSystemRoots` (Go 1.27's `TestSSLCertEnvOverride`), `mavergreentrust.SetForTest` (`TestFallback`, the BoGo shim) |
-| 0020-tls-compiledtrust.patch (`crypto/tls/handshake_client.go`, `verifyServerCertificate`; `crypto/tls/handshake_server.go`, `processCertsFromClient`, from golang-port 2.1.0) | `mavergreentrust.Current`, `mavergreentrust.Store.CheckRaw`, `mavergreentrust.Store.CheckLeaf` |
+| 0020-tls-compiledtrust.patch (`crypto/tls/handshake_client.go`, `verifyServerCertificate` and `loadSession`; `crypto/tls/handshake_server.go`, `processCertsFromClient` and `checkForResumption`, and `crypto/tls/handshake_server_tls13.go`, `checkForResumption`'s PSK loop, from golang-port 2.1.0) | `mavergreentrust.Current`, `mavergreentrust.Store.CheckRaw`, `mavergreentrust.Store.CheckLeaf` |
 | 0021-deps-test-mavergreentrust.patch (`go/build/deps_test.go`) | — (places `crypto/internal/mavergreentrust` in the dependency graph) |
 
 | Overlay file (new file) | Uses from hooks |
@@ -359,7 +360,10 @@ Overlay (testdata). The ISRG Root X1 chain the legacy SecTrust tests verify agai
 ### overlay/src/crypto/tls/compiledtrust_table_test.go
 Overlay (portable tests). `TestCompiledTrustTable` runs ca-certs' consumer table (`-args -trustcases=<dir>`; unset, it
 skips) through crypto/tls, one subtest per `consumer/*/` row, each against a copy of its store with the row's verdict
-(accept, untrusted, denied, store-broken); `TestCompiledTrustDANEAndPinLeaf` is the pinned-key check (invariant 7). The
+(accept, untrusted, denied, store-broken). Untrusted is only a `CertificateVerificationError` wrapping
+`x509.UnknownAuthorityError`, denied only the denied error; any other error fails the row, naming it. The parser refuses a
+`case` file whose first key is not `desc`, or that repeats a key. `TestCompiledTrustDANEAndPinLeaf` is the pinned-key check
+(invariant 7), with its positive control: 041's store with an empty deny runs the callback. The
 row count must equal the table's: `tests/trust-static.sh` and `tests/on-target/run.sh` check it. *Why:* the table is the
 contract's acceptance test. *Reconsider:* when ca-certs changes the table's layout.
 
@@ -444,11 +448,11 @@ Rules the chain keeps and differences a reader will notice; none is a regression
 - **The builder's `bin/` is overwritten by the product build:** `build-native.sh` on a darwin host, `build-linux-cross.sh` on a
   Linux host, install the product's binaries over it (same Go version, so later builds are unaffected).
 - **The Linux archive** (`go1NN-cross-<version>-linux-x86_64.tar.gz`) is laid out for install@v1 `products:`: every entry is under
-  `opt/mavergreen/go1NN-cross/` (shipyard's `product-tar.py` refuses anything else), and it carries its own
+  `opt/mavergreen/go1NN-cross/` (shipyard's `product-tar.sh` refuses anything else), and it carries its own
   `opt/mavergreen/go1NN-cross/mavergreen.plist`, rendered by shipyard's `stage_product.sh` with the cross pkg's identifier,
   product, name, line and version but Linux requires: `clang22>=22.1.8-mavericks.26` (the first with dsymutil, which the Linux
   wrapper answers from clang22's prefix) and `sdk10-9`. Listing `go1NN-cross@<version>` under install@v1 `products:` on a Linux
-  runner installs it at `/usr/local/mavergreen/go1NN-cross` (`tests/linux-cross-test.sh` installs it through `product-tar.py`).
+  runner installs it at `/usr/local/mavergreen/go1NN-cross` (`tests/linux-cross-test.sh` installs it through `product-tar.sh`, shipyard v1.0.1130 or later).
   Its contents are identical whichever host built it, but its `.tar.gz` bytes differ per host (the gzip implementation), so
   compare trees, not archives. Its `go.env` names `CC=bin/mavericks-cross-clang`, which patch 0020 resolves against GOROOT, so it
   works unpacked anywhere with no `CC` set (`tests/linux-cross-test.sh` builds cgo from a copy at a path with a space).
@@ -492,24 +496,30 @@ Rules the chain keeps and differences a reader will notice; none is a regression
   patched `$WORK/go`: the source greps (`SecTrustCreateWithCertificates(certs, sslPolicy)`, the 10.9 fix; where the line's Go
   minor keeps `loadSystemRoots`, read from the line's `UPSTREAM_VERSION`: root.go's `compiledTrustPlatformRoots(); handled`
   (patch 0016) from Go 1.27, root_darwin.go's `compiledTrustPlatformRoots()` (Go 1.26's patch 0013), one place per minor,
-  never either; verify.go's `compiledTrustBeginVerify` (0010; a 2.0.0 line's `compiledTrustBeforeVerify`); handshake_client.go's `mavergreentrust.Current().CheckRaw`
-  (0020)), `crypto/x509` and `crypto/tls` building for linux and windows (the overlay's `_other.go` stubs), and, on a
+  never either; verify.go's `compiledTrustBeginVerify` (0010; a 2.0.0 line's `compiledTrustBeforeVerify`); and every crypto/tls
+  hook site of the line's tls patch, each by its file and the call the patch adds, never by the patch's number, and each named
+  when it is gone: in handshake_client.go `verifyServerCertificate`'s `CheckRaw(asn1Data)` and `CheckLeaf(certs[0]…)` and
+  `loadSession`'s `CheckLeaf(session.peerCertificates[0]…)`, in handshake_server.go `processCertsFromClient`'s `CheckRaw` and
+  `CheckLeaf(certs[0]…)` and the TLS 1.2 `checkForResumption`'s `CheckLeaf(sessionState.peerCertificates[0]…)`, and the same
+  call in handshake_server_tls13.go's PSK loop), `crypto/x509` and `crypto/tls` building for linux and windows (the overlay's `_other.go` stubs), and, on a
   non-darwin host, ca-certs' consumer table. `tests/trust-cases.pin` names it (`REPO DIGEST SHA256 DIR`: the first three for
   `fetch_pinned_source.sh`, DIR the table's directory inside the repo, `tests/trust-cases` before ca-certs 3.135.0-mavericks.5 and
   `trust-cases` from it, read and never guessed, and a DIR with no `consumer/` fails; it ships in the port's tarball, so the lines
   read the port's pin); `crypto/internal/mavergreentrust`
   runs whole, `crypto/x509` its `CompiledTrust|DenyProbe|Fallback` tests, and `crypto/tls` its `CompiledTrust` tests with
   `-args -trustcases=<table>`. `TestCompiledTrustTable` must pass one subtest per `consumer/*/` row, at least 13 x509 and 9 tls
-  `TestCompiledTrust*` must pass, the three `TestDenyProbe*`, `TestFallback` and `TestFallbackPanic` too, and no
-  `TestCompiledTrust*` may skip but `TestCompiledTrustFallbackDoesNotDisplaceStore`, for its darwin-only reason
-  (`tests/trust-static-test.sh` proves each check). The pin is ca-certs' `7fc904e1…` until the 3.135.0-mavericks.5 tag
-  releases, then that tag's commit with DIR `trust-cases`. Everything that needs darwin is check 2 of `tests/on-target/run.sh` in the 10.9 guest,
+  `TestCompiledTrust*` must pass, the four `TestDenyProbe*`, `TestFallback` and `TestFallbackPanic` too, and no
+  `TestCompiledTrust*` may skip unless that test itself printed the darwin-only reason (a skip is matched to its reason through
+  go test -v's `=== RUN`/`NAME`/`CONT` lines, by the test's name, not by the line above it) (`tests/trust-static-test.sh`
+  proves each check). The pin is the ca-certs 3.135.0-mavericks.5 tag's commit `344aacc0…`, DIR `trust-cases`, rows 001-067
+  (28 rows). Everything that needs darwin is check 2 of `tests/on-target/run.sh` in the 10.9 guest,
   against the installed ca-certs' table (missing, it fails): the same three packages, at least 14 x509 `TestCompiledTrust*`
-  passes, the three `TestDenyProbe*` and three `TestLegacySecTrust*`, `TestFallback`, `TestFallbackPanic`,
+  passes, the four `TestDenyProbe*` and three `TestLegacySecTrust*`, `TestFallback`, `TestFallbackPanic`,
   `TestSSLCertEnvOverride` (Go 1.27 and later), patch 0018's skips with their reasons (four from 1.27; on 1.26 the two that
   exist on darwin), no other skip in any of the three, and the real store: `tests/trust/untrusted` must print `REJECTED
-  x509.UnknownAuthorityError` with nothing on stderr. Only when the installed ca-certs has no `var/trust` does it accept the
-  missing-store line (invariant 4) instead, and it says so (`tests/on-target-trust-test.sh` proves both).
+  x509.UnknownAuthorityError` with nothing on stderr. A missing `var/trust` fails (ca-certs 3.135.0-mavericks.3 and later
+  always ship one); only a run started with `ON_TARGET_EXPECT_NO_TRUST=1` accepts the missing-store line (invariant 4)
+  instead, says so, and fails if `var/trust` is there after all (`tests/on-target-trust-test.sh` proves each).
   *Reconsider:* if a line builds on a macOS runner again.
 - **Tests that need a built product skip (77) without one** (`cross-vet.sh`, `trust-static.sh`, `linux-cross-test.sh`,
   `standalone-smoke.sh`, `updater-test.sh`, `compat-guard.sh` without binaries). `tests/on-target/run.sh` is the other

@@ -32,7 +32,7 @@ export GOOS GOARCH CGO_ENABLED
 unset GOOS GOARCH CGO_ENABLED
 
 # spec: PORT.md, the build chain -- staged first where its pkg would put it, so shipyard's stage_product.sh renders the manifest as it does for
-#       every pkg; the archive then holds it under opt/mavergreen/go1NN-cross, the one prefix shipyard's product-tar.py accepts.
+#       every pkg; the archive then holds it under opt/mavergreen/go1NN-cross, the one prefix shipyard's product-tar.sh accepts.
 stage="$WORK/staging-linux"
 pstage="$WORK/staging-linux-pkg"
 dest="$pstage$CROSS_PREFIX"
