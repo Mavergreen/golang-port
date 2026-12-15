@@ -18,7 +18,7 @@ import (
 	"testing"
 )
 
-var trustCasesDir = flag.String("trustcases", "", "ca-certs' trust-cases directory; unset skips the consumer table")
+var trustCasesDir = flag.String("trustcases", "", "ca-certs' trust-cases/ directory; unset skips the consumer table")
 
 // ctCase is one parsed consumer/*/case file.
 type ctCase struct {
