@@ -57,7 +57,7 @@ else
   bad "no trust-hook contract for Go 1.$minor: add one before a go1$minor line uses this check"
 fi
 # spec: PORT.md, the build chain -- Verify's veto and broken-store refusal (0010) on every minor; 0010 calls compiledTrustBeginVerify from
-#       golang-port 2.1.0, and a line still on 2.0.0's 0010 calls compiledTrustBeforeVerify, which the overlay keeps (PORT.md, the hook table)
+#       golang-port 3.0.0, and a line still on 2.0.0's 0010 calls compiledTrustBeforeVerify, which the overlay keeps (PORT.md, the hook table)
 grep -qE 'compiledTrust(Begin|Before)Verify' "$x509/verify.go" \
   || bad "verify.go no longer calls compiledTrustBeginVerify (the line's patch 0010)"
 # spec: PORT.md, invariant 6 -- crypto/tls's hook sites (the line's tls patch), each found by its file and the call the patch adds, never by

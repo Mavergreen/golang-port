@@ -44,7 +44,7 @@ fi
 [ -x "$src$prefix/bin/go" ] || die "no $src$prefix/bin/go -- run build-$variant.sh first"
 [ -x "$src$prefix/bin/$wrapper" ] || die "no $wrapper in $src$prefix/bin -- run build-$variant.sh first"
 [ -f "$WORK/cc/versions" ] || die "no $WORK/cc/versions -- c-toolchain.sh (run by build-$variant.sh) writes it"
-# spec: PORT.md, not carried here -- no CA bundle ships since golang-port 2.1.0: Go programs read ca-certs' compiled trust.
+# spec: PORT.md, not carried here -- no CA bundle ships since golang-port 3.0.0: Go programs read ca-certs' compiled trust.
 [ ! -e "$src$prefix/etc/openssl" ] || die "$src$prefix/etc/openssl is staged, but golang-port ships no CA bundle -- run build-$variant.sh again"
 [ "$variant" = native ] || [ -L "$src$prefix/SDKs" ] || die "no SDKs link in $src$prefix -- run build-cross.sh first"
 

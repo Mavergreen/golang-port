@@ -58,7 +58,7 @@ check_line 126 1.26.11 20261122.2 11.0
 check_line 127 1.27.4 20261122.2 13.0
 
 # spec: PORT.md, not carried here -- no CA bundle input: env.sh derives none of the bundle's variables, and a line.env that still sets
-#       CA_SHA256 (a line before golang-port 2.1.0) sources without it
+#       CA_SHA256 (a line before golang-port 3.0.0) sources without it
 cp -R "$here/tests/fixtures/line-127" "$t/oldca"
 printf 'CA_SHA256=3ff344e30b9b1ed2971044eabb438a08f2e2245ddb5f8ab1a3ad8b63ab4eaf91\n' >> "$t/oldca/line.env"
 ( PORT_DIR="$here"; LINE_ROOT="$t/oldca"; export PORT_DIR LINE_ROOT; unset CA_DIR CA_URL CA_SHA256
