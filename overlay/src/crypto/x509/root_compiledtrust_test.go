@@ -524,6 +524,31 @@ func TestCompiledTrustSystemCertPoolFollowsStore(t *testing.T) {
 	}
 }
 
+// A verification that begins while ca-certs is missing stays on upstream's
+// roots to the end, even when ca-certs becomes ready before it reads them.
+func TestCompiledTrustMissingVerificationKeepsItsRoots(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("the store serves the system roots only on darwin")
+	}
+	ctResetSystemRoots(t)
+	p := ctMint(t)
+	missing := &mavergreentrust.Store{State: mavergreentrust.Missing}
+	t.Cleanup(mavergreentrust.SetForTest(missing))
+	opts := ctOpts("trust-case.test", p.i1)
+	s, err := compiledTrustBeginVerify(p.leaf, &opts)
+	if s != missing || err != nil || opts.Roots == nil || !opts.Roots.systemPool {
+		t.Fatalf("missing: %p, %v, Roots %v; want upstream's systemPool marker as the roots", s, err, opts.Roots)
+	}
+	roots := opts.Roots
+	ctStore(t, 1, nil, p.r1)
+	if pool := systemRootsPool(); pool == nil || pool.systemPool {
+		t.Fatalf("ready: systemRootsPool = %v; want the store's anchors", pool)
+	}
+	if opts.Roots != roots || !roots.systemPool {
+		t.Fatal("the verification that began missing lost its roots")
+	}
+}
+
 func TestCompiledTrustPoolMemoized(t *testing.T) {
 	p := ctMint(t)
 	s := ctStore(t, 1, nil, p.r1, p.r2)

@@ -5,6 +5,8 @@
 
 package x509
 
+import "crypto/internal/mavergreentrust"
+
 // compiledTrustPlatformRoots leaves every other system's roots to upstream.
 func compiledTrustPlatformRoots() (*CertPool, bool, error) { return nil, false, nil }
 
@@ -13,3 +15,6 @@ func compiledTrustOwnsSystemRoots() bool { return false }
 
 // compiledTrustFollowSystemRoots leaves every other system's cache to upstream.
 func compiledTrustFollowSystemRoots() {}
+
+// compiledTrustMissingRoots leaves every other system's roots to upstream.
+func compiledTrustMissingRoots(*mavergreentrust.Store, *VerifyOptions) {}

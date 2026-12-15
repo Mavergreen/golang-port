@@ -37,9 +37,10 @@ type entry struct {
 	s  *Store
 }
 
-// tracker follows ca-certs' current build. Every call resolves current
-// (Lstat and readlink, no file reads); only a new target loads a Store, and
-// a Store, once returned, never changes.
+// tracker follows ca-certs' current build. Every call resolves current: an
+// Lstat of TrustRoot, of uid/<uid>/current (and of system/current when that
+// is absent), and a readlink of current; no file is read. Only a new target
+// loads a Store, and a Store, once returned, never changes.
 type tracker struct {
 	last atomic.Pointer[entry]
 

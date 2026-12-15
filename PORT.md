@@ -24,11 +24,17 @@ change only through a trust-policy brainstorm, never inside a port.
 
 1. **Go trusts exactly what ca-certs' trust compiler writes.** The store is
    `/usr/local/mavergreen/ca-certs/var/trust`: `uid/<uid>/current` if it exists (Lstat, so a dangling link counts), else
-   `system/current`. Every verification resolves `current` again (an Lstat and a readlink, no file reads): a new target is
-   loaded, every file read from the resolved `build-N` directory, never through `current`, so ca-certs swapping `current`
-   mid-load cannot mix two builds; an unchanged target reuses the store already read. One verification uses one store from
-   start to finish, so a running program picks up a new ca-certs build at its next verification (from golang-port 2.1.0;
-   2.0.0 resolved once per process). `format` (first line `mavergreen-trust 1` or `mavergreen-trust 2`), `deny`,
+   `system/current`. Every verification resolves `current` again: an Lstat of `var/trust`, of `uid/<uid>/current` (and of
+   `system/current` when that is absent) and one readlink of `current`, no file reads. The link names a sibling `build-N`
+   (ca-certs writes it relative); an absolute target, or one that leaves `current`'s directory, is a broken store. A new
+   target is loaded, every file read from `<dir>/build-N`, never through `current`, so ca-certs swapping `current` mid-load
+   cannot mix two builds; an unchanged target reuses the store already read. One verification uses one store from start to
+   finish, so a running program picks up a new ca-certs build at its next verification (from golang-port 2.1.0; 2.0.0
+   resolved once per process). A verification that begins with ca-certs missing keeps upstream's roots (the `systemPool`
+   marker or a fallback pool, as cached then) to its end, even if ca-certs appears meanwhile. A pool from `SystemCertPool`
+   taken while ca-certs was missing carries the marker; once a store is ready, verifying with it uses the pool's own
+   certificates plus the store's anchors, never Apple's verifier, so deny applies. TLS session resumption does not verify
+   again, so a resumed session is not re-checked against a newer build's `deny`. `format` (first line `mavergreen-trust 1` or `mavergreen-trust 2`), `deny`,
    `keychain-anchors.pem` and `bundle-anchors.pem`, in that order.
    The anchors are darwin's system roots, verified by Go's own verifier. *Why:* one trust decision for the whole family,
    compiled from the keychains and Mozilla's list by ca-certs, instead of each consumer reading the keychains its own way
@@ -45,7 +51,9 @@ change only through a trust-policy brainstorm, never inside a port.
    END line), a dangling `current`: every verification fails, including one with caller-supplied `Roots` or `RootCAs` and a
    pinned connection (`InsecureSkipVerify` with a callback), and the process writes one stderr line naming the file each
    time it moves to a broken store (a ready build replaced by a broken one, or a different broken one), never once per
-   verification. A repaired store is followed at the next verification. *Why:* a store that cannot be read is not evidence of trust, and a caller's own roots must not bypass a deny list
+   verification. A repaired store is followed at the next verification. A build that fails to load for a passing reason (an
+   unreadable file that later becomes readable) stays broken in the process until `current` names another build, which is
+   how ca-certs repairs a store: it publishes a new one. *Why:* a store that cannot be read is not evidence of trust, and a caller's own roots must not bypass a deny list
    nobody could read. *Reconsider:* never.
 4. **No `var/trust` is upstream, and says so.** With no store directory (ca-certs not installed, or one that compiles no
    trust), darwin keeps upstream's `systemPool` marker, so Apple's verifier runs (on 10.9 through the legacy SecTrust calls
@@ -55,7 +63,9 @@ change only through a trust-policy brainstorm, never inside a port.
    *Reconsider:* if a program should refuse to verify without ca-certs.
 5. **Nothing displaces the store.** `SSL_CERT_FILE` and `SSL_CERT_DIR` are not honoured on darwin;
    `GODEBUG=x509usefallbackroots`, `GODEBUG=x509sslcertoverrideplatform` and a program's `SetFallbackRoots` do not replace
-   a ready or broken store (the lines' 0017). *Why:* a Never Trust must not stop applying because a Python or conda
+   a ready or broken store (the lines' 0017). When a ready or broken store later goes missing, darwin's system roots return
+   to upstream's `systemPool` marker, not to a pool a program passed to `SetFallbackRoots` with
+   `GODEBUG=x509usefallbackroots=1`. *Why:* a Never Trust must not stop applying because a Python or conda
    environment set `SSL_CERT_FILE`, or a program bundled its own fallback roots. *Reconsider:* never while Go reads ca-certs'
    compiled trust.
 6. **crypto/tls checks what x509 cannot see.** A server certificate x509 cannot parse is checked on its raw bytes: a ready
@@ -111,6 +121,8 @@ interface above, but the overlay reaches into upstream's own unexported state to
 - The compiled-trust tests (`root_compiledtrust_test.go`) reset `once`, `systemRootsMu`, `systemRoots`, `systemRootsErr`,
   `fallbacksSet` and `useFallbackRoots`, and read `systemPool`.
 - `root_legacysectrust_darwin_test.go` calls `Certificate.systemVerify`.
+- `compiledTrustBeginVerify` clears `systemPool` on a clone of a caller's marker pool; `compiledTrustMissingRoots` runs
+  `once.Do(initSystemRoots)` and reads `systemRoots` under `systemRootsMu`.
 - 0016 (Go 1.27 and later) relies on `loadSystemRoots` living in root.go; 0017 on the fallback swap living there.
 
 ## Carried changes
@@ -246,8 +258,8 @@ encoding/pem, os, path/filepath, sync) sit below that point. crypto/tls needs no
 crypto/x509. *Reconsider:* when upstream reorders that part of the graph, or the package gains an import above it.
 
 ### overlay/src/crypto/internal/mavergreentrust/store.go
-Overlay (portable). The store: `Resolve` (`uid/<uid>/current`, else `system/current`; a dangling user link is broken, never a
-fall-back), `Load` (format, deny, the two anchor files, in that order), `Store.Denied` (sha256, sha1, and in format 2
+Overlay (portable). The store: `Resolve` (`uid/<uid>/current`, else `system/current`, never falling back from a user link
+that is there; one readlink names the sibling build, and an absolute or escaping target is broken), `Load` (format, deny, the two anchor files, in that order), `Store.Denied` (sha256, sha1, and in format 2
 `tbs-sha256`), `LiftTBS` (a TBSCertificate from bytes x509 cannot parse), `Store.CheckRaw` and `Store.CheckLeaf` (0020's
 checks), `Error`, `ErrDenied`, `ErrStoreBroken`, `Report` (the one stderr line) and `Current`. It imports no crypto/x509, so
 crypto/x509 and crypto/tls can both use it; crypto/x509 lends it `ParseCertificate`. *Why:* invariants 1–4 and 6, in one
@@ -256,7 +268,8 @@ place both packages share. *Reconsider:* never while Go reads ca-certs' compiled
 ### overlay/src/crypto/internal/mavergreentrust/store_test.go
 Overlay (portable tests). Pins the format and deny syntax (uppercase, a trailing space, a CR, a tbs line in format 1 are
 malformed), the read order, a truncated or unparseable anchor block, a block that is not CERTIFICATE, no certificate parser,
-text between blocks, `Resolve`'s dangling user link, `LiftTBS`, `CheckRaw`/`CheckLeaf`, the one stderr line, and (off
+text between blocks, `Resolve`'s relative sibling links, its dangling user link (resolved, then broken at `format` by
+`Load`) and its refusal of absolute and escaping targets, `LiftTBS`, `CheckRaw`/`CheckLeaf`, the one stderr line, and (off
 darwin) the one missing store. *Reconsider:* as `store.go`.
 
 ### overlay/src/crypto/internal/mavergreentrust/current_darwin.go
@@ -285,13 +298,14 @@ Overlay (portable). 0010's hooks (`compiledTrustBeginVerify`, `compiledTrustFilt
 
 ### overlay/src/crypto/x509/root_compiledtrust_darwin.go
 Overlay (`darwin && !ios`). `compiledTrustPlatformRoots` (0013 on Go 1.26, 0016 from 1.27: a ready store's anchors, a broken
-store's error, a missing store's `systemPool` marker), and 0017's `compiledTrustFollowSystemRoots` and
-`compiledTrustOwnsSystemRoots`. *Why:* invariants 1, 3, 4
+store's error, a missing store's `systemPool` marker), 0017's `compiledTrustFollowSystemRoots` and
+`compiledTrustOwnsSystemRoots`, and `compiledTrustMissingRoots`, which hands a verification that begins with ca-certs
+missing the system roots of that moment. *Why:* invariants 1, 3, 4
 and 5. *Reconsider:* as `root_compiledtrust.go`.
 
 ### overlay/src/crypto/x509/root_compiledtrust_other.go
 Overlay (`!darwin || ios`). `compiledTrustPlatformRoots` returns `handled=false`, `compiledTrustOwnsSystemRoots` false and
-`compiledTrustFollowSystemRoots` does nothing, so 0016 and 0017 are inert off darwin. *Why:* without it `crypto/x509` does not compile for other GOOS (cross-compiling from a
+`compiledTrustFollowSystemRoots` and `compiledTrustMissingRoots` do nothing, so 0016 and 0017 are inert off darwin. *Why:* without it `crypto/x509` does not compile for other GOOS (cross-compiling from a
 Mac to linux must keep working; `tests/trust-static.sh` builds linux and windows). *Reconsider:* never while 0016 or 0017
 exists.
 
@@ -300,7 +314,8 @@ Overlay (portable tests). `TestCompiledTrust*` (anchors, non-self-signed anchors
 by TBS, a clean alternate chain, denied beating expired and hostname, a broken store refusing caller roots, a missing store
 as upstream, the platform roots, the pool's memo, and `SetFallbackRoots` not displacing the store, which skips off darwin
 with "the store serves the system roots only on darwin") and `TestDenyProbe*` (never accepts, ignores an unrelated server
-certificate, terminates on a cycle). *Reconsider:* as `root_compiledtrust.go`.
+certificate, terminates on a cycle). A verification keeps the store it began with, and one begun missing keeps upstream's
+roots; `SystemCertPool` follows the store, also under concurrent swaps. *Reconsider:* as `root_compiledtrust.go`.
 
 ### overlay/src/crypto/x509/root_legacysectrust_darwin.go
 Overlay (darwin). `legacySecTrust` (below 10.15, or `legacySecTrustForce` in tests), `legacySecTrustEvaluate`
@@ -310,7 +325,9 @@ Overlay (darwin). `legacySecTrust` (below 10.15, or `legacySecTrustForce` in tes
 
 ### overlay/src/crypto/x509/root_legacysectrust_darwin_test.go
 Overlay (darwin tests). `TestLegacySecTrustRejectsUntrusted`, `TestLegacySecTrustSystemVerifyVerifiesChain` (forced legacy
-and auto) and `TestLegacySecTrustTypedErrors` (hostname, expired). They skip only when the host's Apple verifier does not
+and auto) and `TestLegacySecTrustTypedErrors` (hostname, expired). `TestCompiledTrustSystemPoolMarkerGetsDeny` and
+`TestCompiledTrustSystemPoolMarkerUsesStoreAnchors`: a `SystemCertPool` taken while ca-certs was missing, used once a store
+is ready, gets deny (the fixture's top certificate denied) and the store's anchors (a minted chain). They skip only when the host's Apple verifier does not
 trust the fixture's root, probed through the non-forced path; `tests/on-target/run.sh` fails any skip on 10.9.
 *Reconsider:* as `root_legacysectrust_darwin.go`.
 

@@ -192,21 +192,17 @@ func TestResolve(t *testing.T) {
 	if _, st, p := Resolve(root, 501); st != Broken || p != root+"/system/current" {
 		t.Errorf("no system/current: %v %q", st, p)
 	}
+	// mk makes <sub>/build-1 and a current that names it the way ca-certs
+	// does: relative, a sibling.
 	mk := func(sub string) string {
-		d := filepath.Join(root, "builds", strings.ReplaceAll(sub, "/", "_"))
-		for _, m := range []string{d, filepath.Join(root, sub)} {
-			if err := os.MkdirAll(m, 0o755); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if err := os.Symlink(d, filepath.Join(root, sub, "current")); err != nil {
+		d := filepath.Join(root, sub, "build-1")
+		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		r, err := filepath.EvalSymlinks(d)
-		if err != nil {
+		if err := os.Symlink("build-1", filepath.Join(root, sub, "current")); err != nil {
 			t.Fatal(err)
 		}
-		return r
+		return d
 	}
 	sys := mk("system")
 	if d, st, _ := Resolve(root, 501); st != Ready || d != sys {
@@ -222,6 +218,7 @@ func TestResolve(t *testing.T) {
 }
 
 func TestResolveDanglingUserCurrent(t *testing.T) {
+	stubParse(t)
 	root := t.TempDir()
 	// a good system build must not rescue it
 	for _, d := range []string{root + "/system/current", root + "/uid/" + strconv.Itoa(501)} {
@@ -229,11 +226,30 @@ func TestResolveDanglingUserCurrent(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := os.Symlink(root+"/gone", root+"/uid/501/current"); err != nil {
+	if err := os.Symlink("gone", root+"/uid/501/current"); err != nil {
 		t.Fatal(err)
 	}
-	if _, st, p := Resolve(root, 501); st != Broken || p != root+"/uid/501/current" {
-		t.Errorf("%v %q", st, p)
+	d, st, _ := Resolve(root, 501)
+	if st != Ready || d != root+"/uid/501/gone" {
+		t.Fatalf("%v %q", st, d)
+	}
+	if s := Load(d); s.State != Broken || s.BrokenPath != root+"/uid/501/gone/format" {
+		t.Errorf("dangling build: %v %q", s.State, s.BrokenPath)
+	}
+}
+
+func TestResolveRefusesTargetOutsideItsDirectory(t *testing.T) {
+	for _, target := range []string{"/elsewhere/build-1", "../build-1", "..", ".", "build-1/../../x"} {
+		root := t.TempDir()
+		if err := os.MkdirAll(root+"/system", 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, root+"/system/current"); err != nil {
+			t.Fatal(err)
+		}
+		if _, st, p := Resolve(root, 501); st != Broken || p != root+"/system/current" {
+			t.Errorf("%q: %v %q", target, st, p)
+		}
 	}
 }
 

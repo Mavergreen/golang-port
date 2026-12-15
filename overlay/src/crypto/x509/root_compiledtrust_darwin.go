@@ -38,7 +38,10 @@ func compiledTrustOwnsSystemRoots() bool {
 // build, the cached roots become that build's. A missing store leaves
 // upstream's cache, fallback included, unless the roots came from a store.
 func compiledTrustFollowSystemRoots() {
-	s := mavergreentrust.Current()
+	compiledTrustFollowSystemRootsTo(mavergreentrust.Current())
+}
+
+func compiledTrustFollowSystemRootsTo(s *mavergreentrust.Store) {
 	systemRootsMu.RLock()
 	last := compiledTrustRootsStore
 	systemRootsMu.RUnlock()
@@ -52,8 +55,30 @@ func compiledTrustFollowSystemRoots() {
 		return
 	}
 	compiledTrustRootsStore = s
-	if s.State == mavergreentrust.Missing && (last == nil || last.State == mavergreentrust.Missing) {
+	// Missing never leaves the cache empty (loadSystemRoots returns the
+	// marker), so an empty one came from a broken store.
+	if s.State == mavergreentrust.Missing && (last == nil || last.State == mavergreentrust.Missing) && systemRoots != nil {
 		return
 	}
 	systemRoots, _, systemRootsErr = compiledTrustRootsFor(s)
+}
+
+// compiledTrustMissingRoots gives a verification that begins with ca-certs
+// missing, and no caller Roots, the system roots as they are for s: upstream's
+// marker (Apple's verifier) or its fallback pool. Verify then never reads the
+// cache again, so ca-certs appearing mid-verification cannot hand it the new
+// build's anchors without that build's deny.
+func compiledTrustMissingRoots(s *mavergreentrust.Store, opts *VerifyOptions) {
+	if opts.Roots != nil {
+		return
+	}
+	once.Do(initSystemRoots)
+	compiledTrustFollowSystemRootsTo(s)
+	systemRootsMu.RLock()
+	roots := systemRoots
+	systemRootsMu.RUnlock()
+	if roots == nil {
+		roots = &CertPool{systemPool: true}
+	}
+	opts.Roots = roots
 }

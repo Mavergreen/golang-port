@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 )
@@ -105,25 +106,37 @@ func resolve(trustRoot string, uid int) (dir string, state State, brokenPath, re
 		return "", Broken, trustRoot, reasonOf(err)
 	}
 	cur := filepath.Join(trustRoot, "uid", strconv.Itoa(uid), "current")
-	if _, err := os.Lstat(cur); err != nil {
+	fi, err := os.Lstat(cur)
+	if err != nil {
 		if !errors.Is(err, fs.ErrNotExist) {
 			return "", Broken, cur, reasonOf(err)
 		}
 		cur = filepath.Join(trustRoot, "system", "current")
-		if _, err := os.Lstat(cur); err != nil {
+		if fi, err = os.Lstat(cur); err != nil {
 			return "", Broken, cur, reasonOf(err)
 		}
 	}
-	d, err := filepath.EvalSymlinks(cur)
+	if fi.Mode()&fs.ModeSymlink == 0 {
+		return cur, Ready, "", ""
+	}
+	// spec: CONSUMER.md rule 1 -- ca-certs points current at a sibling build-N;
+	//       one readlink names it, and a target outside current's directory is
+	//       not a build ca-certs wrote.
+	target, err := os.Readlink(cur)
 	if err != nil {
 		return "", Broken, cur, reasonOf(err)
 	}
-	return d, Ready, "", ""
+	target = filepath.Clean(target)
+	if filepath.IsAbs(target) || target == "." || target == ".." || strings.HasPrefix(target, "../") {
+		return "", Broken, cur, "points outside " + filepath.Dir(cur) + ": " + target
+	}
+	return filepath.Join(filepath.Dir(cur), target), Ready, "", ""
 }
 
 // Resolve picks uid/<uid>/current if it exists (even dangling), else
-// system/current, and resolves the symlink once. Missing means trustRoot
-// itself does not exist.
+// system/current, and reads its link once: the build directory beside it.
+// A target that does not exist resolves, and Load finds it broken. Missing
+// means trustRoot itself does not exist.
 func Resolve(trustRoot string, uid int) (dir string, state State, brokenPath string) {
 	dir, state, brokenPath, _ = resolve(trustRoot, uid)
 	return

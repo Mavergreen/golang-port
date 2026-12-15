@@ -5,9 +5,11 @@ package x509
 import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/internal/mavergreentrust"
 	"crypto/rand"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"os"
 	"testing"
@@ -60,6 +62,17 @@ func TestLegacySecTrustRejectsUntrusted(t *testing.T) {
 // legacySecTrustFixture returns the captured leaf and a pool of the rest of its chain.
 func legacySecTrustFixture(t *testing.T) (*Certificate, *CertPool) {
 	t.Helper()
+	certs := legacySecTrustFixtureCerts(t)
+	inters := NewCertPool()
+	for _, c := range certs[1:] {
+		inters.AddCert(c)
+	}
+	return certs[0], inters
+}
+
+// legacySecTrustFixtureCerts returns the captured chain, leaf first.
+func legacySecTrustFixtureCerts(t *testing.T) []*Certificate {
+	t.Helper()
 	data, err := os.ReadFile("testdata/legacysectrust-isrgrootx1-chain.pem")
 	if err != nil {
 		t.Fatal(err)
@@ -83,11 +96,7 @@ func legacySecTrustFixture(t *testing.T) (*Certificate, *CertPool) {
 	if len(certs) < 2 || len(certs[0].DNSNames) == 0 {
 		t.Fatalf("fixture: want a leaf with a DNS name plus its chain, got %d certificates", len(certs))
 	}
-	inters := NewCertPool()
-	for _, c := range certs[1:] {
-		inters.AddCert(c)
-	}
-	return certs[0], inters
+	return certs
 }
 
 // legacySecTrustHostTrustsFixture reports whether this host's Apple verifier accepts the
@@ -155,5 +164,59 @@ func TestLegacySecTrustTypedErrors(t *testing.T) {
 	_, err = leaf.systemVerify(&VerifyOptions{DNSName: leaf.DNSNames[0], Intermediates: inters, CurrentTime: leaf.NotAfter.Add(48 * time.Hour)})
 	if e, ok := err.(CertificateInvalidError); !ok || e.Reason != Expired {
 		t.Errorf("expired: got %v (%T), want CertificateInvalidError{Reason: Expired}", err, err)
+	}
+}
+
+// A pool taken from SystemCertPool while ca-certs was missing carries
+// upstream's systemPool marker. Once ca-certs is ready, a verification with
+// that pool must not take Apple's verifier, whose success would skip deny:
+// it verifies against the pool's own certificates plus the store's anchors.
+func TestCompiledTrustSystemPoolMarkerGetsDeny(t *testing.T) {
+	if !legacySecTrustHostTrustsFixture(t) {
+		t.Skip("this host's keychain does not trust the fixture's root")
+	}
+	ctResetSystemRoots(t)
+	certs := legacySecTrustFixtureCerts(t)
+	leaf, inters := legacySecTrustFixture(t)
+	top := certs[len(certs)-1]
+
+	t.Cleanup(mavergreentrust.SetForTest(&mavergreentrust.Store{State: mavergreentrust.Missing}))
+	pool, err := SystemCertPool()
+	if err != nil || !pool.systemPool {
+		t.Fatalf("missing: SystemCertPool = %v, %v; want upstream's systemPool marker", pool, err)
+	}
+	pool.AddCert(top)
+	opts := VerifyOptions{DNSName: leaf.DNSNames[0], Intermediates: inters, Roots: pool, CurrentTime: leaf.NotBefore.Add(24 * time.Hour)}
+	if _, err := leaf.Verify(opts); err != nil {
+		t.Fatalf("missing: Apple's verifier should accept the fixture: %v", err)
+	}
+
+	ctStore(t, 1, []string{"sha256 " + ctSha256(top.Raw)})
+	_, err = leaf.Verify(opts)
+	if !errors.Is(err, mavergreentrust.ErrDenied) {
+		t.Fatalf("ready, appended root denied: err = %v, want ErrDenied", err)
+	}
+}
+
+func TestCompiledTrustSystemPoolMarkerUsesStoreAnchors(t *testing.T) {
+	ctResetSystemRoots(t)
+	p := ctMint(t)
+	t.Cleanup(mavergreentrust.SetForTest(&mavergreentrust.Store{State: mavergreentrust.Missing}))
+	pool, err := SystemCertPool()
+	if err != nil || !pool.systemPool {
+		t.Fatalf("missing: SystemCertPool = %v, %v; want upstream's systemPool marker", pool, err)
+	}
+	ctStore(t, 1, nil, p.r1)
+	opts := ctOpts("trust-case.test", p.i1)
+	opts.Roots = pool
+	chains, err := p.leaf.Verify(opts)
+	ctWantAccepted(t, chains, err, 3)
+	if !pool.systemPool || pool.contains(p.r1) {
+		t.Error("the caller's pool was changed")
+	}
+
+	t.Cleanup(mavergreentrust.SetForTest(&mavergreentrust.Store{State: mavergreentrust.Broken, BrokenPath: "/broken/deny"}))
+	if _, err := p.leaf.Verify(opts); !errors.Is(err, mavergreentrust.ErrStoreBroken) {
+		t.Fatalf("broken: err = %v, want ErrStoreBroken", err)
 	}
 }

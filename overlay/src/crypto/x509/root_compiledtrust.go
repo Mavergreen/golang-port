@@ -23,8 +23,11 @@ func init() {
 // returns the store the rest of that verification uses, so one verification
 // reads one ca-certs build. A broken store fails every verification, caller
 // Roots included. A ready store's anchors are the roots when the caller
-// supplies none, which also keeps darwin's systemVerify out of it. A missing
-// store changes nothing.
+// supplies none, which also keeps darwin's systemVerify out of it; a caller
+// pool that carries upstream's systemPool marker (SystemCertPool taken while
+// ca-certs was missing) becomes its own certificates plus the anchors, so
+// Apple's verifier cannot accept what deny refuses. A missing store keeps
+// upstream's roots (on darwin, those of the system roots at this moment).
 func compiledTrustBeginVerify(c *Certificate, opts *VerifyOptions) (*mavergreentrust.Store, error) {
 	s := mavergreentrust.Current()
 	switch s.State {
@@ -33,7 +36,16 @@ func compiledTrustBeginVerify(c *Certificate, opts *VerifyOptions) (*mavergreent
 	case mavergreentrust.Ready:
 		if opts.Roots == nil {
 			opts.Roots = compiledTrustPool(s)
+		} else if opts.Roots.systemPool {
+			roots := opts.Roots.Clone()
+			roots.systemPool = false
+			for _, cert := range compiledTrustAnchorsOf(s).certs {
+				roots.AddCert(cert)
+			}
+			opts.Roots = roots
 		}
+	default:
+		compiledTrustMissingRoots(s, opts)
 	}
 	return s, nil
 }
@@ -144,16 +156,27 @@ func compiledTrustDenyProbe(s *mavergreentrust.Store, c *Certificate, opts *Veri
 // from by compiledTrustFollowSystemRoots; systemRootsMu guards it.
 var compiledTrustRootsStore *mavergreentrust.Store
 
-// compiledTrustPool is the store's anchors as a CertPool, built once per store.
-func compiledTrustPool(s *mavergreentrust.Store) *CertPool {
+type compiledTrustAnchors struct {
+	pool  *CertPool
+	certs []*Certificate
+}
+
+// compiledTrustAnchorsOf is the store's anchors, parsed once per store.
+func compiledTrustAnchorsOf(s *mavergreentrust.Store) *compiledTrustAnchors {
 	return s.Memo(func() any {
-		pool := NewCertPool()
+		a := &compiledTrustAnchors{pool: NewCertPool()}
 		for _, der := range s.Anchors {
 			// Load has already parsed every anchor through ParseCertificate.
 			if cert, err := ParseCertificate(der); err == nil {
-				pool.AddCert(cert)
+				a.pool.AddCert(cert)
+				a.certs = append(a.certs, cert)
 			}
 		}
-		return pool
-	}).(*CertPool)
+		return a
+	}).(*compiledTrustAnchors)
+}
+
+// compiledTrustPool is the store's anchors as a CertPool, built once per store.
+func compiledTrustPool(s *mavergreentrust.Store) *CertPool {
+	return compiledTrustAnchorsOf(s).pool
 }
