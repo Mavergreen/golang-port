@@ -51,9 +51,9 @@ change only through a trust-policy brainstorm, never inside a port.
    END line), a dangling `current`: every verification fails, including one with caller-supplied `Roots` or `RootCAs` and a
    pinned connection (`InsecureSkipVerify` with a callback), and the process writes one stderr line naming the file each
    time it moves to a broken store (a ready build replaced by a broken one, or a different broken one), never once per
-   verification. A repaired store is followed at the next verification. A build that fails to load for a passing reason (an
-   unreadable file that later becomes readable) stays broken in the process until `current` names another build, which is
-   how ca-certs repairs a store: it publishes a new one. *Why:* a store that cannot be read is not evidence of trust, and a caller's own roots must not bypass a deny list
+   verification. A repaired store is followed at the next verification. A build that loaded broken is read again at each
+   verification (file reads only while every verification fails anyway), so a build `current` named before it existed, or
+   one repaired in place, is followed too; the same broken line is not written twice. *Why:* a store that cannot be read is not evidence of trust, and a caller's own roots must not bypass a deny list
    nobody could read. *Reconsider:* never.
 4. **No `var/trust` is upstream, and says so.** With no store directory (ca-certs not installed, or one that compiles no
    trust), darwin keeps upstream's `systemPool` marker, so Apple's verifier runs (on 10.9 through the legacy SecTrust calls
@@ -276,7 +276,8 @@ darwin) the one missing store. *Reconsider:* as `store.go`.
 Overlay (`darwin && !ios`). `Current` resolves `/usr/local/mavergreen/ca-certs/var/trust` (`TrustRoot`) on every call
 and loads a store only when `current` names a new target. The last store sits in an atomic pointer, so an unchanged build
 costs one resolution and no lock; a change is loaded under a mutex after resolving again, so concurrent callers load it
-once and an older build never replaces a newer one. A store, once returned, never changes. If a build fails to load because
+once and an older build never replaces a newer one. A store, once returned, never changes; a build that loaded broken is
+loaded again at the next call, and kept as the same store while it fails the same way. If a build fails to load because
 ca-certs replaced and removed it meanwhile, the new one is read. The broken line is written when it differs from the last
 one written, the missing line once per process. *Why:* invariants 1, 3 and 4. *Reconsider:* as `store.go`.
 
@@ -284,7 +285,8 @@ one written, the missing line once per process. *Why:* invariants 1, 3 and 4. *R
 Overlay (`darwin && !ios` tests). Many first verifications at once read one store and write one stderr line; `current`
 swapped between builds the way ca-certs swaps it (a `current.tmp` renamed over `current`) gives the new build's store and
 leaves the old store unchanged; an unchanged target is not re-read; ready, broken and ready again write one line per
-transition; a missing store writes one line per process; a uid build appearing is picked up; goroutines verifying while
+transition; a missing store writes one line per process; a uid build appearing is picked up; a build `current` names
+before it exists, or repaired in place, is loaded once it is good; goroutines verifying while
 `current` flips never see a torn store (run with `-race` where the host allows). *Reconsider:* as `current_darwin.go`.
 
 ### overlay/src/crypto/internal/mavergreentrust/current_other.go
@@ -300,7 +302,10 @@ Overlay (portable). 0010's hooks (`compiledTrustBeginVerify`, `compiledTrustFilt
 Overlay (`darwin && !ios`). `compiledTrustPlatformRoots` (0013 on Go 1.26, 0016 from 1.27: a ready store's anchors, a broken
 store's error, a missing store's `systemPool` marker), 0017's `compiledTrustFollowSystemRoots` and
 `compiledTrustOwnsSystemRoots`, and `compiledTrustMissingRoots`, which hands a verification that begins with ca-certs
-missing the system roots of that moment. *Why:* invariants 1, 3, 4
+missing upstream's system roots (the cache when it came from a missing store, else the marker), reading the cache under
+one lock and never writing it. Follow looks the store up again under `systemRootsMu`'s write lock, so cache writes follow
+the order ca-certs published the builds in; until the first follow, the store `loadSystemRoots` last served
+(`compiledTrustLoadedStore`) counts as the cache's source. *Why:* invariants 1, 3, 4
 and 5. *Reconsider:* as `root_compiledtrust.go`.
 
 ### overlay/src/crypto/x509/root_compiledtrust_other.go

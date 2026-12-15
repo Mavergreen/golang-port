@@ -549,6 +549,47 @@ func TestCompiledTrustMissingVerificationKeepsItsRoots(t *testing.T) {
 	}
 }
 
+// The missing path reads the shared system roots but never writes them, so a
+// verification that saw ca-certs missing cannot undo a newer store's roots.
+func TestCompiledTrustMissingRootsNeverWritesCache(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("the store serves the system roots only on darwin")
+	}
+	ctResetSystemRoots(t)
+	p := ctMint(t)
+	ready := ctStore(t, 1, nil, p.r1)
+	if pool := systemRootsPool(); pool != compiledTrustPool(ready) {
+		t.Fatalf("ready: systemRootsPool = %v", pool)
+	}
+	opts := ctOpts("trust-case.test", p.i1)
+	compiledTrustMissingRoots(&mavergreentrust.Store{State: mavergreentrust.Missing}, &opts)
+	if opts.Roots == nil || !opts.Roots.systemPool {
+		t.Fatalf("missing over a store's cache: Roots %v; want upstream's systemPool marker", opts.Roots)
+	}
+	systemRootsMu.RLock()
+	cached, from := systemRoots, compiledTrustRootsSource()
+	systemRootsMu.RUnlock()
+	if cached != compiledTrustPool(ready) || from != ready {
+		t.Fatal("the missing path wrote the shared system roots")
+	}
+}
+
+// The store the first load used counts as the cache's source, so the first
+// follow after a change replaces it.
+func TestCompiledTrustFirstLoadIsRecorded(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("the store serves the system roots only on darwin")
+	}
+	ctResetSystemRoots(t)
+	p := ctMint(t)
+	ctStore(t, 1, nil, p.r1)
+	once.Do(initSystemRoots)
+	t.Cleanup(mavergreentrust.SetForTest(&mavergreentrust.Store{State: mavergreentrust.Missing}))
+	if pool := systemRootsPool(); pool == nil || !pool.systemPool {
+		t.Fatalf("missing after a ready first load: systemRootsPool = %v; want upstream's systemPool marker", pool)
+	}
+}
+
 func TestCompiledTrustPoolMemoized(t *testing.T) {
 	p := ctMint(t)
 	s := ctStore(t, 1, nil, p.r1, p.r2)
@@ -568,6 +609,7 @@ func ctResetSystemRoots(t *testing.T) {
 		once = sync.Once{}
 		systemRoots, systemRootsErr = nil, nil
 		compiledTrustRootsStore = nil
+		compiledTrustLoadedStore.Store(nil)
 		fallbacksSet, useFallbackRoots = false, false
 	}
 	reset()

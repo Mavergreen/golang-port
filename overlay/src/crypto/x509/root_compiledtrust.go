@@ -6,6 +6,7 @@ package x509
 import (
 	"crypto/internal/mavergreentrust"
 	"errors"
+	"sync/atomic"
 )
 
 // Verify's hooks (line patch 0010) and the darwin system roots (0016 on Go
@@ -153,8 +154,22 @@ func compiledTrustDenyProbe(s *mavergreentrust.Store, c *Certificate, opts *Veri
 }
 
 // compiledTrustRootsStore is the store darwin's system roots were last set
-// from by compiledTrustFollowSystemRoots; systemRootsMu guards it.
-var compiledTrustRootsStore *mavergreentrust.Store
+// from by compiledTrustFollowSystemRoots; systemRootsMu guards it. Until the
+// first follow, compiledTrustLoadedStore, the store loadSystemRoots last
+// served, stands in for it.
+var (
+	compiledTrustRootsStore  *mavergreentrust.Store
+	compiledTrustLoadedStore atomic.Pointer[mavergreentrust.Store]
+)
+
+// compiledTrustRootsSource is the store the cached system roots came from.
+// The caller holds systemRootsMu.
+func compiledTrustRootsSource() *mavergreentrust.Store {
+	if compiledTrustRootsStore != nil {
+		return compiledTrustRootsStore
+	}
+	return compiledTrustLoadedStore.Load()
+}
 
 type compiledTrustAnchors struct {
 	pool  *CertPool

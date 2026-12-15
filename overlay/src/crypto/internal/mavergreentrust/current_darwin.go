@@ -37,6 +37,13 @@ type entry struct {
 	s  *Store
 }
 
+// fresh reports whether e still serves r. A build that loaded broken is read
+// again at each call: current can name a build before it exists, and a build
+// can be repaired in place.
+func (e *entry) fresh(r resolved) bool {
+	return e != nil && e.at == r && !(r.state == Ready && e.s.State == Broken)
+}
+
 // tracker follows ca-certs' current build. Every call resolves current: an
 // Lstat of TrustRoot, of uid/<uid>/current (and of system/current when that
 // is absent), and a readlink of current; no file is read. Only a new target
@@ -51,7 +58,7 @@ type tracker struct {
 
 func (t *tracker) get() *Store {
 	r := resolveNow()
-	if e := t.last.Load(); e != nil && e.at == r {
+	if e := t.last.Load(); e.fresh(r) {
 		return e.s
 	}
 	t.mu.Lock()
@@ -59,10 +66,14 @@ func (t *tracker) get() *Store {
 	// spec: CONSUMER.md rule 1 -- resolve again under the lock, so a caller
 	//       that saw an older build never installs it over a newer one.
 	r = resolveNow()
-	if e := t.last.Load(); e != nil && e.at == r {
+	e := t.last.Load()
+	if e.fresh(r) {
 		return e.s
 	}
 	r, s := t.load(r)
+	if e != nil && e.at == r && s.State == Broken && e.s.State == Broken && reportLine(s) == reportLine(e.s) {
+		return e.s
+	}
 	t.report(s)
 	t.last.Store(&entry{at: r, s: s})
 	return s

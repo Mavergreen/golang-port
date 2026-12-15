@@ -298,3 +298,52 @@ func TestCurrentNeverTornUnderSwaps(t *testing.T) {
 		t.Errorf("stderr: %q", buf.String())
 	}
 }
+
+// A broken load is retried at each call: current can name a build before
+// it exists, and a build can be repaired in place.
+func TestCurrentRetriesBrokenBuild(t *testing.T) {
+	stubParse(t)
+	root := t.TempDir()
+	sys := root + "/system"
+	mustMkdir(t, sys)
+	publish(t, sys, "build-7")
+	buf := tracking(t, root)
+
+	first := Current()
+	if first.State != Broken || first.BrokenPath != sys+"/build-7/format" {
+		t.Fatalf("not yet there: %v %q", first.State, first.BrokenPath)
+	}
+	if s := Current(); s != first {
+		t.Error("the same broken load gave a new store")
+	}
+	writeBuild(t, sys, "build-7", "seven", "anchor-7")
+	if s := Current(); s.State != Ready || anchorsOf(s) != "anchor-7" {
+		t.Fatalf("after build-7 appeared: %v %q", s.State, anchorsOf(s))
+	}
+
+	if err := os.WriteFile(sys+"/build-7/deny", []byte("nonsense\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	publish(t, sys, "build-7")
+	// same target: the ready store stays until current changes
+	if s := Current(); s.State != Ready {
+		t.Fatalf("unchanged ready target reloaded: %v", s.State)
+	}
+	writeBuild(t, sys, "build-8", "eight", "anchor-8")
+	if err := os.WriteFile(sys+"/build-8/deny", []byte("nonsense\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	publish(t, sys, "build-8")
+	for range 3 {
+		if s := Current(); s.State != Broken {
+			t.Fatalf("broken build-8: %v", s.State)
+		}
+	}
+	writeBuild(t, sys, "build-8", "eight", "anchor-8")
+	if s := Current(); s.State != Ready || anchorsOf(s) != "anchor-8" {
+		t.Fatalf("build-8 repaired in place: %v %q", s.State, anchorsOf(s))
+	}
+	if n := buf.lines(); n != 2 {
+		t.Errorf("%d stderr lines, want one per broken spell: %q", n, buf.String())
+	}
+}
