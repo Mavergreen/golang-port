@@ -34,16 +34,22 @@ change only through a trust-policy brainstorm, never inside a port.
    marker or a fallback pool, as cached then) to its end, even if ca-certs appears meanwhile. A pool from `SystemCertPool`
    taken while ca-certs was missing carries the marker; once a store is ready, verifying with it uses the pool's own
    certificates plus the store's anchors, never Apple's verifier, so deny applies. A TLS session is checked against the
-   build current when it would resume: a verified session through upstream's `anyValidVerifiedChain`, which on darwin runs
+   build current when it would resume: a verified session through `anyValidVerifiedChain`, which checks every cached chain for denials and on darwin runs
    `Verify` on the whole chain (so deny and a broken store apply), and a pinned one through 0022's leaf check (invariant 6);
-   either way a failing session is not resumed, and the full handshake fails. `format` (first line `mavergreen-trust 1` or `mavergreen-trust 2`), `deny`,
+   either way a failing session is not resumed, and a fresh handshake must pass. `format` (first line `mavergreen-trust 1`, `mavergreen-trust 2` or `mavergreen-trust 3`), `deny`,
    `keychain-anchors.pem` and `bundle-anchors.pem`, in that order.
    The anchors are darwin's system roots, verified by Go's own verifier. *Why:* one trust decision for the whole family,
    compiled from the keychains and Mozilla's list by ca-certs, instead of each consumer reading the keychains its own way
    (QUEUE, "golang-port reads ca-certs' compiled trust", maintainer 2026-12-13). *Reconsider:* when ca-certs changes its
    format (a new format line is a new consumer contract).
 2. **Deny vetoes.** A certificate in a built chain, or the anchor the chain reaches, whose sha256 or sha1 of the whole
-   certificate, or (format 2) sha256 of its TBSCertificate, is in `deny` drops that chain; a clean chain still verifies.
+   certificate, or (formats 2 and 3) sha256 of its TBSCertificate, is in `deny` drops that chain; a clean chain still verifies.
+   From golang-port 4.0.0, format 3 also accepts `host <name> <alg> <hex>` with single spaces and the same
+   digest rules. Names contain 1 to 253 ASCII bytes from `[a-z0-9._-]` and cannot end in a dot. A host row in
+   format 1 or 2 breaks the store. ca-certs keeps format 2 for stores without host rows.
+   The requested DNSName or TLS ServerName must match exactly after ASCII case folding and removal of one
+   final dot. With no peer identity, every matching digest applies. Certificate SANs never supply the identity.
+   This applies to explicit roots, the failure probe, pin checks and resumption. Global rows always apply.
    When no chain survives and any chain, or the deny probe, met a denied certificate, the result is denied, never merely
    untrusted. The probe runs only on failure and can only turn a failure into denied; it follows issuer names among the
    anchors and intermediates, at most 16 deep, so a cycle terminates. *Why:* anchor exclusion alone cannot reject a denied
@@ -99,7 +105,7 @@ Go churns them, and each line carries its own). A renamed function breaks the ho
 which goes red on the line. So **renaming or removing an identifier in the second column is a major
 bump** of this port (`tests/port-md-test.sh` holds every name here to the overlay). So is a new hook site the port's gates
 require: when `tests/trust-static.sh`'s guards (or the overlay tests behind them) fail on a line that only bumped its port pin,
-that line goes red just the same, so the port is a major release (3.0.0 for the crypto/tls server and resumption sites).
+that line goes red just the same, so the port is a major release (4.0.0 for the DNSName argument and host-aware TLS checks).
 
 | Hook patch (upstream file) | Uses from the overlay |
 |---|---|
@@ -110,7 +116,7 @@ that line goes red just the same, so the port is a major release (3.0.0 for the 
 | 0017-root-fallback-compiledtrust-hook.patch (`root.go`, `systemRootsPool`, `initSystemRoots` and `SetFallbackRoots`) | `compiledTrustFollowSystemRoots` (from golang-port 3.0.0), `compiledTrustOwnsSystemRoots` |
 | 0018-root-test-darwin-compiledtrust.patch (tests: crypto/x509's `root_test.go`, `verify_test.go`, `hybrid_pool_test.go`; crypto/tls's `bogo_shim_test.go`) | `compiledTrustOwnsSystemRoots` (Go 1.27's `TestSSLCertEnvOverride`), `mavergreentrust.SetForTest` (`TestFallback`, the BoGo shim) |
 | 0021-deps-test-mavergreentrust.patch (`go/build/deps_test.go`) | — (places `crypto/internal/mavergreentrust` in the dependency graph) |
-| 0022-tls-compiledtrust.patch (`crypto/tls/handshake_client.go`, `verifyServerCertificate` and `loadSession`; `crypto/tls/handshake_server.go`, `processCertsFromClient` and `checkForResumption`, and `crypto/tls/handshake_server_tls13.go`, `checkForResumption`'s PSK loop, from golang-port 3.0.0) | `mavergreentrust.Current`, `mavergreentrust.Store.CheckRaw`, `mavergreentrust.Store.CheckLeaf` |
+| 0022-tls-compiledtrust.patch (`crypto/tls/common.go` cached chains, `crypto/tls/handshake_client.go`, `verifyServerCertificate` and `loadSession`; `crypto/tls/handshake_server.go`, `processCertsFromClient` and `checkForResumption`, and `crypto/tls/handshake_server_tls13.go`, `checkForResumption`'s PSK loop, from golang-port 3.0.0) | `mavergreentrust.Current`, `mavergreentrust.Store.CheckRaw`, `mavergreentrust.Store.CheckLeaf`, `mavergreentrust.Store.CheckRawForHost`, `mavergreentrust.Store.CheckLeafForHost` |
 
 | Overlay file (new file) | Uses from hooks |
 |---|---|
@@ -270,17 +276,17 @@ unparseable-certificate deny reason applies there too (upstream fails that hands
 fails denied). Resumption (from golang-port 3.0.0): a pinned session (the client's `InsecureSkipVerify` with either callback,
 in `loadSession`, which also drops the cached session; the server's condition above, for a session carrying client
 certificates, in TLS 1.2's `checkForResumption` and TLS 1.3's PSK loop) is not resumed when `CheckLeaf` now fails on its
-leaf, so the full handshake that follows fails denied or store-broken. A verified session is re-checked by upstream's
-`anyValidVerifiedChain` (invariant 1). Each decision reads one ca-certs build: each check calls `Current` once, and on each
-side the checks and x509's `Verify` exclude one another; a declined resumption and the full handshake after it are separate
-decisions. *Why:* invariant 6 — x509's veto (0010) never sees bytes it cannot parse, nor a pinned
+leaf, so the full handshake that follows fails denied or store-broken. From 4.0.0, switching from verification to a pin
+requires a fresh handshake on either side so callbacks never inherit stale verified chains. For verified sessions
+`anyValidVerifiedChain` checks all cached chains against one store before its path checks (invariant 1).
+Each subsequent x509 verification and any fresh handshake resolve the current store independently. *Why:* invariant 6 — x509's veto (0010) never sees bytes it cannot parse, nor a pinned
 connection that skips `Verify`. Its number is the line's: it was 0020 before golang-port 3.0.0, the number of the port's own
 0020-cmd-go-goroot-relative-cc.patch, a different patch. *Reconsider:* when upstream reshapes
 `verifyServerCertificate` or `processCertsFromClient`.
 
 ### overlay/src/crypto/internal/mavergreentrust/store.go
 Overlay (portable). The store: `Resolve` (`uid/<uid>/current`, else `system/current`, never falling back from a user link
-that is there; one readlink names the sibling build, and an absolute or escaping target is broken), `Load` (format, deny, the two anchor files, in that order), `Store.Denied` (sha256, sha1, and in format 2
+that is there; one readlink names the sibling build, and an absolute or escaping target is broken), `Load` (format, deny, the two anchor files, in that order), `Store.Denied` (sha256, sha1, and in formats 2 and 3
 `tbs-sha256`), `LiftTBS` (a TBSCertificate from bytes x509 cannot parse), `Store.CheckRaw` and `Store.CheckLeaf` (0022's
 checks), `Error`, `ErrDenied`, `ErrStoreBroken`, `Report` (the one stderr line) and `Current`. It imports no crypto/x509, so
 crypto/x509 and crypto/tls can both use it; crypto/x509 lends it `ParseCertificate`. *Why:* invariants 1–4 and 6, in one
@@ -502,8 +508,8 @@ Rules the chain keeps and differences a reader will notice; none is a regression
   (patch 0016) from Go 1.27, root_darwin.go's `compiledTrustPlatformRoots()` (Go 1.26's patch 0013), one place per minor,
   never either; verify.go's `compiledTrustBeginVerify` (0010; a 2.0.0 line's `compiledTrustBeforeVerify`); and every crypto/tls
   hook site of the line's tls patch, each by its file and the call the patch adds, never by the patch's number, and each named
-  when it is gone: in handshake_client.go `verifyServerCertificate`'s `CheckRaw(asn1Data)` and `CheckLeaf(certs[0]…)` and
-  `loadSession`'s `CheckLeaf(session.peerCertificates[0]…)`, in handshake_server.go `processCertsFromClient`'s `CheckRaw` and
+  when it is gone: in common.go the cached chain check, in handshake_client.go `verifyServerCertificate`'s `CheckRawForHost` and `CheckLeafForHost` and
+  `loadSession`'s DNSName and `CheckLeafForHost`, in handshake_server.go `processCertsFromClient`'s `CheckRaw` and
   `CheckLeaf(certs[0]…)` and the TLS 1.2 `checkForResumption`'s `CheckLeaf(sessionState.peerCertificates[0]…)`, and the same
   call in handshake_server_tls13.go's PSK loop), `crypto/x509` and `crypto/tls` building for linux and windows (the overlay's `_other.go` stubs), and, on a
   non-darwin host, ca-certs' consumer table. `tests/trust-cases.pin` names it (`REPO DIGEST SHA256 DIR`: the first three for

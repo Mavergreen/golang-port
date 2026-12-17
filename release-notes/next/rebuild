@@ -1,1 +1,1 @@
-Rebuild your Go programs with this release to get its trust changes; a program built earlier keeps the trust behaviour it was built with.
+Rebuild Go programs with a toolchain using this port to enforce host-specific denials.

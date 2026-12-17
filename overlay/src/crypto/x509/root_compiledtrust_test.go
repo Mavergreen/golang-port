@@ -492,7 +492,7 @@ func TestCompiledTrustVerifyKeepsItsStore(t *testing.T) {
 	ctStore(t, 1, []string{"sha256 " + ctSha256(p.i1.Raw)}, p.r1)
 
 	chains := [][]*Certificate{{p.leaf, p.i1, p.r1}}
-	if got, err := compiledTrustFilterDeniedIn(s, p.leaf, chains); err != nil || len(got) != 1 {
+	if got, err := compiledTrustFilterDeniedIn(s, p.leaf, chains, ""); err != nil || len(got) != 1 {
 		t.Fatalf("compiledTrustFilterDenied = %v, %v; want the chain the starting build allows", got, err)
 	}
 	orig := errors.New("original failure")

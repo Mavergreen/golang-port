@@ -1,0 +1,1 @@
+Go programs now honor host-specific certificate denials in ca-certs format 3 and continue to read formats 1 and 2.

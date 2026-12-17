@@ -55,7 +55,7 @@ func ctTLSMint(t *testing.T) ctTLSMinted {
 		} else {
 			c.KeyUsage = x509.KeyUsageDigitalSignature
 			c.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth}
-			c.DNSNames = []string{"example.test"}
+			c.DNSNames = []string{"example.test", "sibling.test"}
 		}
 		return c
 	}
@@ -824,5 +824,107 @@ func TestCompiledTrustTLSClientPinnedResumption(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+func TestCompiledTrustTLSHostResumption(t *testing.T) {
+	m := ctTLSMint(t)
+	roots := x509.NewCertPool()
+	roots.AddCert(m.root)
+	for v, vers := range ctTLSVersions {
+		for kind, cert := range map[string]*x509.Certificate{"pin": m.leaf, "issuer": m.i1, "anchor": m.root} {
+			for _, host := range []string{"EXAMPLE.test.", "sibling.test"} {
+				t.Run(v+"/"+kind+"/"+host, func(t *testing.T) {
+					server := &Config{Certificates: []Certificate{ctTLSChainCert(m)}}
+					called := false
+					client := &Config{ServerName: host, RootCAs: roots, MinVersion: vers, MaxVersion: vers, ClientSessionCache: NewLRUClientSessionCache(4),
+						InsecureSkipVerify: kind == "pin", VerifyConnection: func(ConnectionState) error { called = true; return nil }}
+					ctTLSResumeOnce(t, client, server)
+					ctTLSStore(t, 3, "host example.test sha256 "+ctTLSDigest(cert.Raw))
+					called = false
+					r := ctTLSConnect(t, client, server)
+					if host == "sibling.test" {
+						if r.clientErr != nil || r.serverErr != nil || !called {
+							t.Fatalf("allowed sibling: %+v", r)
+						}
+						client.ClientSessionCache = nil
+						if r := ctTLSConnect(t, client, server); r.clientErr != nil || r.serverErr != nil {
+							t.Fatalf("fresh sibling: %+v", r)
+						}
+					} else if r.resumed || called || !errors.Is(r.clientErr, mavergreentrust.ErrDenied) {
+						t.Fatalf("denied host: %+v callback=%t", r, called)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestCompiledTrustTLSHostRawAndPin(t *testing.T) {
+	m := ctTLSMint(t)
+	ctTLSStore(t, 3, "host example.test tbs-sha256 "+ctTLSDigest(m.leaf.RawTBSCertificate))
+	for _, host := range []string{"", "example.test", "sibling.test"} {
+		for _, raw := range [][]byte{m.leaf.Raw, ctTLSTrailingByte(m.leaf.Raw)} {
+			called := false
+			cfg := &Config{ServerName: host, InsecureSkipVerify: true, VerifyPeerCertificate: func([][]byte, [][]*x509.Certificate) error { called = true; return nil }}
+			err := runPeerCerts(t, cfg, [][]byte{raw})
+			if host == "sibling.test" {
+				if errors.Is(err, mavergreentrust.ErrDenied) || called != (len(raw) == len(m.leaf.Raw)) {
+					t.Errorf("sibling: %v callback=%t", err, called)
+				}
+			} else if !errors.Is(err, mavergreentrust.ErrDenied) || called {
+				t.Errorf("host %q: %v callback=%t", host, err, called)
+			}
+		}
+	}
+}
+
+func TestCompiledTrustTLSVerifiedToPin(t *testing.T) {
+	m := ctTLSMint(t)
+	roots := x509.NewCertPool()
+	roots.AddCert(m.root)
+	for v, vers := range ctTLSVersions {
+		t.Run(v, func(t *testing.T) {
+			server := &Config{Certificates: []Certificate{ctTLSChainCert(m)}}
+			client := &Config{ServerName: "example.test", RootCAs: roots, MinVersion: vers, MaxVersion: vers, ClientSessionCache: NewLRUClientSessionCache(4)}
+			ctTLSResumeOnce(t, client, server)
+			ctTLSStore(t, 3, "host example.test sha256 "+ctTLSDigest(m.root.Raw))
+			pin := client.Clone()
+			pin.InsecureSkipVerify = true
+			pin.VerifyConnection = func(cs ConnectionState) error {
+				if len(cs.VerifiedChains) != 0 {
+					return errors.New("pin saw stale verified chains")
+				}
+				return nil
+			}
+			if r := ctTLSConnect(t, pin, server); r.resumed || r.clientErr != nil || r.serverErr != nil {
+				t.Fatalf("want a fresh pinned handshake: %+v", r)
+			}
+		})
+	}
+}
+
+func TestCompiledTrustTLSServerVerifiedToPin(t *testing.T) {
+	m := ctTLSMint(t)
+	roots := x509.NewCertPool()
+	roots.AddCert(m.root)
+	for v, vers := range ctTLSVersions {
+		t.Run(v, func(t *testing.T) {
+			server := &Config{Certificates: []Certificate{ctTLSChainCert(m)}, ClientAuth: RequireAndVerifyClientCert, ClientCAs: roots}
+			client := &Config{Certificates: []Certificate{ctTLSChainCert(m)}, InsecureSkipVerify: true, MinVersion: vers, MaxVersion: vers, ClientSessionCache: NewLRUClientSessionCache(4)}
+			ctTLSResumeOnce(t, client, server)
+			ctTLSStore(t, 3, "host other.test sha256 "+ctTLSDigest(m.root.Raw))
+			pin := server.Clone()
+			pin.ClientAuth = RequireAnyClientCert
+			pin.VerifyConnection = func(cs ConnectionState) error {
+				if len(cs.VerifiedChains) != 0 {
+					return errors.New("server pin saw stale verified chains")
+				}
+				return nil
+			}
+			if r := ctTLSConnect(t, client, pin); r.resumed || r.clientErr != nil || r.serverErr != nil {
+				t.Fatalf("want a fresh pinned handshake: %+v", r)
+			}
+		})
 	}
 }

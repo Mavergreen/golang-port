@@ -13,6 +13,8 @@ no release state, which matches the golang lines, which adopt declared state tog
 
 ## Trust
 
+The overlay also reads format 3 host denials from golang-port 4.0.0.
+
 - trust: mavergreen-trust 1 and 2: overlay/src/crypto/tls/compiledtrust_table_test.go
 
 ## Conformance deviations

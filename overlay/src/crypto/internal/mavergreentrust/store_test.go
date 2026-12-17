@@ -58,7 +58,8 @@ func TestLoadFormats(t *testing.T) {
 	}{
 		{"mavergreen-trust 1\n", Ready, 1},
 		{"mavergreen-trust 2\nextra\n", Ready, 2},
-		{"mavergreen-trust 3\n", Broken, 0},
+		{"mavergreen-trust 3\n", Ready, 3},
+		{"mavergreen-trust 4\n", Broken, 0},
 		{"", Broken, 0},
 	} {
 		dir := build(t, c.format, "", "", "")
@@ -404,4 +405,52 @@ func TestReportAndMemo(t *testing.T) {
 		t.Error("SetForTest")
 	}
 	restore()
+}
+
+func TestHostDeny(t *testing.T) {
+	stubParse(t)
+	raw, tbs := []byte("raw"), []byte("tbs")
+	a, b, c := sha1.Sum(raw), sha256.Sum256(raw), sha256.Sum256(tbs)
+	for _, row := range []string{"sha1 " + hex.EncodeToString(a[:]), "sha256 " + hex.EncodeToString(b[:]), "tbs-sha256 " + hex.EncodeToString(c[:])} {
+		load := func(lines string) *Store {
+			s := Load(build(t, "mavergreen-trust 3\n", lines, "", ""))
+			if s.State != Ready {
+				t.Fatal(lines)
+			}
+			return s
+		}
+		lines := "host k._-1 " + row + "\nhost " + strings.Repeat("a", 253) + " " + row
+		s := load(lines)
+		for _, host := range []string{"", "K._-1.", "k._-1", strings.Repeat("A", 253)} {
+			if !s.DeniedForHost(raw, tbs, host) {
+				t.Errorf("%q missed %q", lines, host)
+			}
+		}
+		for _, host := range []string{"k._-1..", "sub.k._-1", "K._-1", "other"} {
+			if s.DeniedForHost(raw, tbs, host) {
+				t.Errorf("%q denied %q", lines, host)
+			}
+		}
+		for _, mixed := range []string{row + "\n" + lines, lines + "\n" + row} {
+			if !load(mixed).DeniedForHost(raw, tbs, "other") {
+				t.Fatal("lost global denial", mixed)
+			}
+		}
+	}
+}
+
+func TestHostDenySyntax(t *testing.T) {
+	stubParse(t)
+	for _, format := range []string{"1", "2", "3"} {
+		for _, prefix := range []string{"host a sha1 ", "host  sha1 ", "host A sha1 ", "host ä sha1 ", "host a. sha1 ", "host a  sha1 ", "host a sha1  ", "host a\tsha1 ", "host a sha256 ", "host a md5 ", "host *.a sha1 ", "host " + strings.Repeat("a", 254) + " sha1 "} {
+			s := Load(build(t, "mavergreen-trust "+format, "sha1 "+h40+"\n"+prefix+h40, "", ""))
+			want := Broken
+			if format == "3" && prefix == "host a sha1 " {
+				want = Ready
+			}
+			if s.State != want {
+				t.Errorf("format %s %q: got %v want %v", format, prefix, s.State, want)
+			}
+		}
+	}
 }

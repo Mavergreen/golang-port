@@ -66,9 +66,11 @@ tlsdir="$goroot/src/crypto/tls"
 while IFS='|' read -r f call site; do
   grep -qF -- "$call" "$tlsdir/$f" || bad "$f no longer calls $call at $site (the line's crypto/tls compiled-trust patch)"
 done <<'SITES'
-handshake_client.go|mavergreentrust.Current().CheckRaw(asn1Data)|verifyServerCertificate's raw-bytes check
-handshake_client.go|mavergreentrust.Current().CheckLeaf(certs[0].Raw, certs[0].RawTBSCertificate)|verifyServerCertificate's pinned-leaf check
-handshake_client.go|mavergreentrust.Current().CheckLeaf(session.peerCertificates[0].Raw, session.peerCertificates[0].RawTBSCertificate)|loadSession's pinned-resumption check
+common.go|store.CheckLeafForHost(cert.Raw, cert.RawTBSCertificate, opts.DNSName)|anyValidVerifiedChain's cached chains
+handshake_client.go|DNSName:     c.config.ServerName,|loadSession's requested identity
+handshake_client.go|mavergreentrust.Current().CheckRawForHost(asn1Data, name)|verifyServerCertificate's raw-bytes check
+handshake_client.go|mavergreentrust.Current().CheckLeafForHost(certs[0].Raw, certs[0].RawTBSCertificate, name)|verifyServerCertificate's pinned-leaf check
+handshake_client.go|mavergreentrust.Current().CheckLeafForHost(session.peerCertificates[0].Raw, session.peerCertificates[0].RawTBSCertificate, c.config.ServerName)|loadSession's pinned-resumption check
 handshake_server.go|mavergreentrust.Current().CheckRaw(asn1Data)|processCertsFromClient's raw-bytes check
 handshake_server.go|mavergreentrust.Current().CheckLeaf(certs[0].Raw, certs[0].RawTBSCertificate)|processCertsFromClient's pinned-leaf check
 handshake_server.go|mavergreentrust.Current().CheckLeaf(sessionState.peerCertificates[0].Raw, sessionState.peerCertificates[0].RawTBSCertificate)|checkForResumption's (TLS 1.2) pinned-resumption check

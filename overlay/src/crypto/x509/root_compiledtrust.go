@@ -51,13 +51,13 @@ func compiledTrustBeginVerify(c *Certificate, opts *VerifyOptions) (*mavergreent
 	return s, nil
 }
 
-func compiledTrustDenied(s *mavergreentrust.Store, cert *Certificate) bool {
-	return s.Denied(cert.Raw, cert.RawTBSCertificate)
+func compiledTrustDenied(s *mavergreentrust.Store, cert *Certificate, host string) bool {
+	return s.DeniedForHost(cert.Raw, cert.RawTBSCertificate, host)
 }
 
 // compiledTrustFilterDeniedIn drops every chain holding a cert s denies, the
 // anchor it reaches included. If that drops them all, the result is denied.
-func compiledTrustFilterDeniedIn(s *mavergreentrust.Store, c *Certificate, chains [][]*Certificate) ([][]*Certificate, error) {
+func compiledTrustFilterDeniedIn(s *mavergreentrust.Store, c *Certificate, chains [][]*Certificate, host string) ([][]*Certificate, error) {
 	if s.State != mavergreentrust.Ready || len(chains) == 0 {
 		return chains, nil
 	}
@@ -65,7 +65,7 @@ func compiledTrustFilterDeniedIn(s *mavergreentrust.Store, c *Certificate, chain
 	for _, chain := range chains {
 		denied := false
 		for _, cert := range chain {
-			if compiledTrustDenied(s, cert) {
+			if compiledTrustDenied(s, cert, host) {
 				denied = true
 				break
 			}
@@ -106,7 +106,7 @@ func compiledTrustBeforeVerify(c *Certificate, opts *VerifyOptions) error {
 }
 
 func compiledTrustFilterDenied(c *Certificate, chains [][]*Certificate) ([][]*Certificate, error) {
-	return compiledTrustFilterDeniedIn(mavergreentrust.Current(), c, chains)
+	return compiledTrustFilterDeniedIn(mavergreentrust.Current(), c, chains, "")
 }
 
 func compiledTrustAfterVerify(c *Certificate, opts *VerifyOptions, err error) error {
@@ -133,7 +133,7 @@ func compiledTrustDenyProbe(s *mavergreentrust.Store, c *Certificate, opts *Veri
 	for depth := 0; len(level) > 0; depth++ {
 		var next []*Certificate
 		for _, cert := range level {
-			if compiledTrustDenied(s, cert) {
+			if compiledTrustDenied(s, cert, opts.DNSName) {
 				return true
 			}
 			if depth == compiledTrustProbeDepth {

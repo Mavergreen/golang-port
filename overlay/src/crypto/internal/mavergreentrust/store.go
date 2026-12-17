@@ -1,8 +1,8 @@
 // Copyright 2026 Mavergreen. All rights reserved.
 // Use of this source code is governed by a BSD-style license.
 
-// Package mavergreentrust reads the trust that ca-certs compiles (formats 1
-// and 2) and matches its deny digests on raw bytes. It imports no crypto/x509,
+// Package mavergreentrust reads the trust that ca-certs compiles (formats
+// 1 through 3) and matches its deny digests on raw bytes. It imports no crypto/x509,
 // so crypto/x509 and crypto/tls can both use it.
 package mavergreentrust
 
@@ -45,9 +45,10 @@ type Store struct {
 	Anchors    [][]byte // DER, keychain file first
 
 	reason string
-	sha256 map[[32]byte]bool
-	sha1   map[[20]byte]bool
-	tbs    map[[32]byte]bool
+	scoped bool
+	sha256 map[[32]byte]scopes
+	sha1   map[[20]byte]scopes
+	tbs    map[[32]byte]scopes
 
 	memoOnce sync.Once
 	memoVal  any
@@ -166,6 +167,8 @@ func Load(dir string) *Store {
 		s.Format = 1
 	case "mavergreen-trust 2":
 		s.Format = 2
+	case "mavergreen-trust 3":
+		s.Format = 3
 	default:
 		return broken(fpath, "unrecognized format line")
 	}
@@ -175,9 +178,9 @@ func Load(dir string) *Store {
 	if err != nil {
 		return broken(dpath, reasonOf(err))
 	}
-	s.sha256 = map[[32]byte]bool{}
-	s.sha1 = map[[20]byte]bool{}
-	s.tbs = map[[32]byte]bool{}
+	s.sha256 = map[[32]byte]scopes{}
+	s.sha1 = map[[20]byte]scopes{}
+	s.tbs = map[[32]byte]scopes{}
 	if err := s.parseDeny(db); err != nil {
 		return broken(dpath, err.Error())
 	}
@@ -215,6 +218,69 @@ func lowerHex(h string, n int) ([]byte, bool) {
 	return b, err == nil
 }
 
+// An empty key applies to every host. An absent peer identity matches
+// every scope on this digest, even if the certificate has DNS SANs.
+type scopes map[string]bool
+
+func (a scopes) add(host string) scopes {
+	if a == nil {
+		a = make(scopes)
+	}
+	a[host] = true
+	return a
+}
+
+func (a scopes) matches(host string) bool {
+	return len(a) != 0 && (host == "" || a[""] || a[host])
+}
+
+func validHost(host string) bool {
+	if len(host) == 0 || len(host) > 253 || strings.HasSuffix(host, ".") {
+		return false
+	}
+	for i := 0; i < len(host); i++ {
+		c := host[i]
+		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '.' || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Store) parseRow(line string) bool {
+	var host string
+	if s.Format == 3 && strings.HasPrefix(line, "host ") {
+		host, line, _ = strings.Cut(line[5:], " ")
+		if !validHost(host) {
+			return false
+		}
+		s.scoped = true
+	}
+	alg, h, _ := strings.Cut(line, " ")
+	switch alg {
+	case "sha1":
+		if d, ok := lowerHex(h, 40); ok {
+			k := [20]byte(d)
+			s.sha1[k] = s.sha1[k].add(host)
+			return true
+		}
+	case "sha256", "tbs-sha256":
+		digests := s.sha256
+		if alg == "tbs-sha256" {
+			if s.Format < 2 {
+				return false
+			}
+			digests = s.tbs
+		}
+		if d, ok := lowerHex(h, 64); ok {
+			k := [32]byte(d)
+			digests[k] = digests[k].add(host)
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Store) parseDeny(b []byte) error {
 	lineNo := 0
 	for len(b) > 0 {
@@ -225,25 +291,7 @@ func (s *Store) parseDeny(b []byte) error {
 		if l == "" || l[0] == '#' {
 			continue
 		}
-		ok := false
-		switch {
-		case len(l) > 7 && l[:7] == "sha256 ":
-			if d, good := lowerHex(l[7:], 64); good {
-				s.sha256[[32]byte(d)] = true
-				ok = true
-			}
-		case len(l) > 5 && l[:5] == "sha1 ":
-			if d, good := lowerHex(l[5:], 40); good {
-				s.sha1[[20]byte(d)] = true
-				ok = true
-			}
-		case s.Format == 2 && len(l) > 11 && l[:11] == "tbs-sha256 ":
-			if d, good := lowerHex(l[11:], 64); good {
-				s.tbs[[32]byte(d)] = true
-				ok = true
-			}
-		}
-		if !ok {
+		if !s.parseRow(l) {
 			return errors.New("malformed line " + strconv.Itoa(lineNo))
 		}
 	}
@@ -283,16 +331,28 @@ func parseAnchors(b []byte) ([][]byte, error) {
 	return ders, nil
 }
 
-// Denied reports whether sha256(raw), sha1(raw) or, when tbs is not nil
-// and the store is format 2, sha256(tbs) is in deny.
+// Denied checks a certificate without a peer identity.
 func (s *Store) Denied(raw, tbs []byte) bool {
+	return s.DeniedForHost(raw, tbs, "")
+}
+
+// DeniedForHost matches the requested identity, folding only ASCII letters
+// and ignoring a single final dot.
+func (s *Store) DeniedForHost(raw, tbs []byte, host string) bool {
 	if s.sha256 == nil {
 		return false
 	}
-	if s.sha256[sha256.Sum256(raw)] || s.sha1[sha1.Sum(raw)] {
-		return true
+	if s.scoped {
+		host = strings.Map(func(r rune) rune {
+			if r >= 'A' && r <= 'Z' {
+				return r + ('a' - 'A')
+			}
+			return r
+		}, strings.TrimSuffix(host, "."))
 	}
-	return tbs != nil && s.tbs[sha256.Sum256(tbs)]
+	return s.sha256[sha256.Sum256(raw)].matches(host) ||
+		s.sha1[sha1.Sum(raw)].matches(host) ||
+		tbs != nil && s.tbs[sha256.Sum256(tbs)].matches(host)
 }
 
 // derHeader reads one definite-length DER header (any length form,
@@ -340,22 +400,26 @@ func LiftTBS(der []byte) []byte {
 
 // CheckRaw is for bytes x509 could not parse: ErrDenied if the digests of
 // der, or of its lifted tbs, are denied.
-func (s *Store) CheckRaw(der []byte) error {
+func (s *Store) CheckRaw(der []byte) error { return s.CheckRawForHost(der, "") }
+
+func (s *Store) CheckRawForHost(der []byte, host string) error {
 	if s.State != Ready {
 		return nil
 	}
-	if s.Denied(der, LiftTBS(der)) {
+	if s.DeniedForHost(der, LiftTBS(der), host) {
 		return &Error{Reason: ErrDenied}
 	}
 	return nil
 }
 
 // CheckLeaf fails a Broken store or a denied leaf.
-func (s *Store) CheckLeaf(raw, tbs []byte) error {
+func (s *Store) CheckLeaf(raw, tbs []byte) error { return s.CheckLeafForHost(raw, tbs, "") }
+
+func (s *Store) CheckLeafForHost(raw, tbs []byte, host string) error {
 	if s.State == Broken {
 		return &Error{Reason: ErrStoreBroken, Path: s.BrokenPath}
 	}
-	if s.Denied(raw, tbs) {
+	if s.DeniedForHost(raw, tbs, host) {
 		return &Error{Reason: ErrDenied}
 	}
 	return nil
